@@ -78,6 +78,42 @@
             <div class="row mb-4 mt-4">
                 <div class="col-md-12">
                     <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
+                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-ban"></i></span>
+                        {{ trans('lavero-admin-wafu::wafu.auto_block_title') }}
+                    </h5>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.auto_block_enabled') }}</label>
+                <div class="col-sm-9 d-flex align-items-center">
+                    <div class="form-check form-switch fs-5">
+                        <input class="form-check-input" type="checkbox" name="auto_block_enabled" value="1" id="wafuAutoBlock" {{ !empty($settings['auto_block_enabled']) ? 'checked' : '' }}>
+                        <label class="form-check-label fs-6 ms-2" for="wafuAutoBlock">{{ trans('lavero-admin-wafu::wafu.auto_block_enabled_desc') }}</label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row mb-4">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.auto_block_rules') }}</label>
+                <div class="col-sm-9">
+                    <div class="row g-3">
+                        <div class="col-sm-6">
+                            <label class="form-label small fw-semibold mb-1">{{ trans('lavero-admin-wafu::wafu.auto_block_threshold') }}</label>
+                            <input type="number" min="1" max="1000" class="form-control" name="auto_block_threshold" value="{{ $settings['auto_block_threshold'] ?? 5 }}">
+                        </div>
+                        <div class="col-sm-6">
+                            <label class="form-label small fw-semibold mb-1">{{ trans('lavero-admin-wafu::wafu.auto_block_window') }}</label>
+                            <input type="number" min="1" max="10080" class="form-control" name="auto_block_window_minutes" value="{{ $settings['auto_block_window_minutes'] ?? 10 }}">
+                        </div>
+                    </div>
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.auto_block_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-4 mt-4">
+                <div class="col-md-12">
+                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
                         <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-filter"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.exclusions_title') }}
                     </h5>

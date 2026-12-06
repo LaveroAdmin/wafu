@@ -13,7 +13,7 @@ php artisan admin:import wafu
 ## Features
 
 - Real-time security event log with threat inspection
-- IP blocking & whitelist management
+- IP blocking & whitelist management (including configurable automatic IP ban after N violations in M minutes)
 - Granular WAF firewall configuration
 - Asynchronous logging via Laravel queues
 

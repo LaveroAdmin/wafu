@@ -8,6 +8,7 @@ use Bespredel\Wafu\Core\Decision;
 use Bespredel\Wafu\Core\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use LaveroAdmin\Admin\Wafu\Jobs\LogWafuEventJob;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
@@ -70,6 +71,21 @@ class WafuService
         $mode = (string) WafuSetting::get('mode', config('wafu.mode', 'enforce'));
 
         return $mode === 'report' ? 'report' : 'enforce';
+    }
+
+    public static function isAutoBlockEnabled(): bool
+    {
+        return static::toBool(WafuSetting::get('auto_block_enabled', config('wafu.auto_block.enabled', true)), true);
+    }
+
+    public static function getAutoBlockThreshold(): int
+    {
+        return max(1, (int) WafuSetting::get('auto_block_threshold', config('wafu.auto_block.threshold', 5)));
+    }
+
+    public static function getAutoBlockWindowMinutes(): int
+    {
+        return max(1, (int) WafuSetting::get('auto_block_window_minutes', config('wafu.auto_block.window_minutes', 10)));
     }
 
     public static function isModuleEnabled(string $module): bool
@@ -416,6 +432,56 @@ class WafuService
             payload: $payload,
             blocked: $isBlocked
         );
+
+        if ($isBlocked) {
+            static::maybeAutoBlock($ip, $module, $reason);
+        }
+    }
+
+    /**
+     * Automatically add an offending IP to WafuBlock after N blocked violations within M minutes.
+     */
+    public static function maybeAutoBlock(string $ip, string $module, string $reason = ''): void
+    {
+        $ip = trim($ip);
+        if (
+            $ip === ''
+            || $module === 'ip_blocklist'
+            || !static::isAutoBlockEnabled()
+            || !static::isModuleEnabled('ip_blocklist')
+            || static::getMode() === 'report'
+            || static::isIpWhitelisted($ip)
+            || WafuBlock::isBlocked($ip)
+        ) {
+            return;
+        }
+
+        $threshold = static::getAutoBlockThreshold();
+        $windowMinutes = static::getAutoBlockWindowMinutes();
+        $windowSeconds = $windowMinutes * 60;
+        $now = time();
+        $cutoff = $now - $windowSeconds;
+        $cacheKey = 'wafu_autoblock_hits:' . sha1($ip);
+
+        try {
+            $hits = Cache::get($cacheKey, []);
+            $hits = is_array($hits)
+                ? array_values(array_filter($hits, static fn ($ts) => is_int($ts) && $ts >= $cutoff))
+                : [];
+            $hits[] = $now;
+
+            $count = count($hits);
+            if ($count >= $threshold) {
+                $shortReason = mb_substr(trim($reason), 0, 140);
+                $blockReason = "Auto-blocked: {$count} violations in {$windowMinutes} min ({$module}"
+                    . ($shortReason !== '' ? ": {$shortReason}" : '') . ')';
+                WafuBlock::block($ip, mb_substr($blockReason, 0, 250));
+                Cache::forget($cacheKey);
+            } else {
+                Cache::put($cacheKey, $hits, $windowSeconds);
+            }
+        } catch (\Throwable) {
+        }
     }
 
     /**

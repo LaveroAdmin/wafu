@@ -22,6 +22,9 @@ class WafuSettingsController extends Controller
             $settings = [
                 'enabled'                 => WafuService::isEnabled(),
                 'mode'                    => WafuService::getMode(),
+                'auto_block_enabled'      => WafuService::isAutoBlockEnabled(),
+                'auto_block_threshold'    => WafuService::getAutoBlockThreshold(),
+                'auto_block_window_minutes' => WafuService::getAutoBlockWindowMinutes(),
                 'trust_forwarded_headers' => WafuService::toBool(WafuSetting::get('trust_forwarded_headers', config('wafu.trust_forwarded_headers', false))),
                 'trusted_proxies'         => (string) WafuSetting::get('trusted_proxies', implode("\n", (array) config('wafu.trusted_proxies', []))),
                 'whitelisted_ips'         => (string) WafuSetting::get('whitelisted_ips', ''),
@@ -309,6 +312,9 @@ class WafuSettingsController extends Controller
     {
         WafuSetting::set('enabled', $request->has('enabled'));
         WafuSetting::set('mode', $request->input('mode', 'enforce') === 'report' ? 'report' : 'enforce');
+        WafuSetting::set('auto_block_enabled', $request->has('auto_block_enabled'));
+        WafuSetting::set('auto_block_threshold', max(1, (int) $request->input('auto_block_threshold', 5)));
+        WafuSetting::set('auto_block_window_minutes', max(1, (int) $request->input('auto_block_window_minutes', 10)));
         WafuSetting::set('trust_forwarded_headers', $request->has('trust_forwarded_headers'));
         WafuSetting::set('trusted_proxies', (string) $request->input('trusted_proxies', ''));
         WafuSetting::set('whitelisted_ips', (string) $request->input('whitelisted_ips', ''));

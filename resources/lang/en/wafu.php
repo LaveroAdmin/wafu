@@ -155,4 +155,11 @@ return [
     'route_already_excluded_msg' => 'Route [:route] is already excluded.',
     'mod_404_example_2'       => 'Scanning archives and dumps: /backup.zip, /dump.sql, /.git',
     'mod_404_example_3'       => 'Automated directory fuzzing (dirbuster, gobuster)',
+    'auto_block_title'        => 'Automatic IP Blocking',
+    'auto_block_enabled'      => 'Auto-Block',
+    'auto_block_enabled_desc' => 'Automatically ban IP addresses after repeated blocked attacks',
+    'auto_block_rules'        => 'Ban Threshold',
+    'auto_block_threshold'    => 'Blocked violations count (N)',
+    'auto_block_window'       => 'Time window in minutes (M)',
+    'auto_block_help'         => 'If a single IP triggers N blocked violations within M minutes, it is automatically added to Blocked IPs. Whitelisted IPs and Report mode are never auto-blocked.',
 ];
