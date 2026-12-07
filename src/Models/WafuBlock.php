@@ -41,8 +41,12 @@ class WafuBlock extends Model
         }
     }
 
-    public static function isBlocked(string $ip): bool
+    public static function isBlocked(?string $ip = null): bool
     {
+        if ($ip === null || $ip === '') {
+            return false;
+        }
+
         try {
             $blockedList = Cache::remember('wafu_blocked_ips', 300, function () {
                 $connection = config('admin.database.connection') ?: config('database.default');

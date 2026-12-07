@@ -90,8 +90,13 @@ class WafuBlockController extends Controller
         $form->switch('is_blocked', trans('lavero-admin-wafu::wafu.block_status'))->states($states)->default(1);
 
         $form->saving(function (Form $form) {
-            if ($form->is_blocked) {
-                $form->model()->blocked_at = now();
+            $raw = $form->is_blocked;
+            $isBlocked = is_bool($raw)
+                ? $raw
+                : !in_array(strtolower(trim((string) $raw)), ['0', 'off', 'false', 'no', ''], true);
+
+            if ($isBlocked) {
+                $form->model()->blocked_at = $form->model()->blocked_at ?: now();
                 $form->model()->unblocked_at = null;
             } else {
                 $form->model()->unblocked_at = now();
