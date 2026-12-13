@@ -33,6 +33,8 @@ class WafuSettingsController extends Controller
                 'sensitive_fields'        => (string) WafuSetting::get('sensitive_fields', implode(', ', (array) config('wafu.sensitive_fields', []))),
                 'access_log_enabled'      => WafuService::isAccessLogEnabled(),
                 'access_log_track_minutes'=> WafuService::getAccessLogTrackMinutes(),
+                'access_log_driver'       => WafuService::getAccessLogDriver(),
+                'access_log_channel'      => WafuService::getAccessLogChannel(),
                 'inspection'              => WafuService::getInspectionConfig(),
 
                 // Modules
@@ -376,6 +378,12 @@ class WafuSettingsController extends Controller
         WafuSetting::set('sensitive_fields', (string) $request->input('sensitive_fields', ''));
         WafuSetting::set('access_log_enabled', $request->has('access_log_enabled'));
         WafuSetting::set('access_log_track_minutes', max(1, min(10080, (int) $request->input('access_log_track_minutes', 60))));
+        WafuSetting::set('access_log_driver', $request->input('access_log_driver') === 'laravel' ? 'laravel' : 'database');
+        $channel = trim((string) $request->input('access_log_channel', ''));
+        if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $channel) !== 1) {
+            $channel = '';
+        }
+        WafuSetting::set('access_log_channel', $channel);
         WafuSetting::set('remote_rules_enabled', $request->has('remote_rules_enabled'));
         WafuSetting::set('remote_rules_endpoint', $endpoint);
         $mergeStrategy = (string) $request->input('remote_rules_merge_strategy', 'remote_wins');

@@ -118,11 +118,39 @@
                 </div>
             </div>
 
-            <div class="row mb-4">
+            <div class="row mb-3">
                 <label class="col-sm-3 col-form-label fw-bold" for="wafuAccessLogTrack">{{ trans('lavero-admin-wafu::wafu.access_log_track') }}</label>
                 <div class="col-sm-9 col-md-4">
                     <input type="number" min="1" max="10080" class="form-control" id="wafuAccessLogTrack" name="access_log_track_minutes" value="{{ $settings['access_log_track_minutes'] ?? 60 }}">
-                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.access_log_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.access_log_driver') }}</label>
+                <div class="col-sm-9">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="radio" name="access_log_driver" id="wafuJournalDatabase" value="database" {{ ($settings['access_log_driver'] ?? 'database') === 'database' ? 'checked' : '' }}>
+                        <label class="form-check-label" for="wafuJournalDatabase">
+                            <span class="badge bg-primary me-1">{{ trans('lavero-admin-wafu::wafu.access_log_driver_database') }}</span>
+                            {{ trans('lavero-admin-wafu::wafu.access_log_driver_database_desc') }}
+                        </label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="access_log_driver" id="wafuJournalLaravel" value="laravel" {{ ($settings['access_log_driver'] ?? '') === 'laravel' ? 'checked' : '' }}>
+                        <label class="form-check-label" for="wafuJournalLaravel">
+                            <span class="badge bg-secondary me-1">{{ trans('lavero-admin-wafu::wafu.access_log_driver_laravel') }}</span>
+                            {{ trans('lavero-admin-wafu::wafu.access_log_driver_laravel_desc') }}
+                        </label>
+                    </div>
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.access_log_help') }} <a href="{{ admin_url('wafu/journal') }}">{{ trans('lavero-admin-wafu::wafu.journal_open') }}</a></div>
+                </div>
+            </div>
+
+            <div class="row mb-4">
+                <label class="col-sm-3 col-form-label fw-bold" for="wafuAccessLogChannel">{{ trans('lavero-admin-wafu::wafu.access_log_channel') }}</label>
+                <div class="col-sm-9 col-md-4">
+                    <input type="text" maxlength="64" class="form-control font-monospace" id="wafuAccessLogChannel" name="access_log_channel" value="{{ $settings['access_log_channel'] ?? '' }}" placeholder="stack">
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.access_log_channel_help') }}</div>
                 </div>
             </div>
 

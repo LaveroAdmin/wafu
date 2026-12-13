@@ -572,6 +572,20 @@ class WafuService
         return max(1, min(10080, $minutes));
     }
 
+    public static function getAccessLogDriver(): string
+    {
+        $driver = (string) WafuSetting::get('access_log_driver', 'database');
+
+        return $driver === 'laravel' ? 'laravel' : 'database';
+    }
+
+    public static function getAccessLogChannel(): string
+    {
+        $channel = trim((string) WafuSetting::get('access_log_channel', ''));
+
+        return preg_match('/^[A-Za-z0-9._-]{1,64}$/', $channel) === 1 ? $channel : '';
+    }
+
     public static function buildAccessLogConfig(array $access): array
     {
         $access['enabled'] = static::isAccessLogEnabled();

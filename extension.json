@@ -10,7 +10,7 @@
     },
     "category": "security",
     "icon": "icon-shield-alt",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "author": {
         "name": "Aleksandr Kireev",
         "email": "hello@bespredel.name",
@@ -22,8 +22,8 @@
             {
                 "cmd": "php artisan migrate",
                 "desc": {
-                    "en": "Create WAFU events, blocks, and settings tables",
-                    "ru": "Создание таблиц событий, блокировок и настроек WAFU"
+                    "en": "Create WAFU events, journal, blocks, and settings tables",
+                    "ru": "Создание таблиц событий, журнала, блокировок и настроек WAFU"
                 }
             },
             {
