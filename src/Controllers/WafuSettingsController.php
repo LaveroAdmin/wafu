@@ -31,6 +31,9 @@ class WafuSettingsController extends Controller
                 'excluded_routes'         => (string) WafuSetting::get('excluded_routes', ''),
                 'ignored_fields'          => (string) WafuSetting::get('ignored_fields', implode(', ', (array) config('wafu.ignored_fields', []))),
                 'sensitive_fields'        => (string) WafuSetting::get('sensitive_fields', implode(', ', (array) config('wafu.sensitive_fields', []))),
+                'access_log_enabled'      => WafuService::isAccessLogEnabled(),
+                'access_log_track_minutes'=> WafuService::getAccessLogTrackMinutes(),
+                'inspection'              => WafuService::getInspectionConfig(),
 
                 // Modules
                 'mod_sql_injection'       => WafuService::isModuleEnabled('sql_injection'),
@@ -42,6 +45,8 @@ class WafuSettingsController extends Controller
                 'mod_rate_limit'          => WafuService::isModuleEnabled('rate_limit'),
                 'mod_not_found_abuse'     => WafuService::isModuleEnabled('not_found_abuse'),
                 'mod_ip_blocklist'        => WafuService::isModuleEnabled('ip_blocklist'),
+                'mod_method_allowlist'    => WafuService::isModuleEnabled('method_allowlist'),
+                'mod_uri_rules'           => WafuService::isModuleEnabled('uri_rules'),
 
                 // Rate limit & 404 abuse rules
                 'rate_limit_limit'        => (int) WafuSetting::get('rate_limit_limit', config('wafu.modules.rate_limit.limit', 120)),
@@ -78,8 +83,9 @@ class WafuSettingsController extends Controller
 
             $ruleset = $this->loadRuleset();
             $modulesData = $this->buildModulesData($ruleset, $settings);
+            $remoteStatus = WafuService::remoteRulesStatus();
 
-            $formHtml = view('lavero-admin-wafu::settings', compact('settings', 'modulesData'))->render();
+            $formHtml = view('lavero-admin-wafu::settings', compact('settings', 'modulesData', 'remoteStatus'))->render();
             $box = new Box(trans('lavero-admin-wafu::wafu.configuration'), $formHtml);
 
             $content->body($box);
@@ -283,6 +289,46 @@ class WafuSettingsController extends Controller
                     'Prevention of high-speed web scraping and crawling',
                 ],
             ],
+            'method_allowlist' => [
+                'setting_key'   => 'mod_method_allowlist',
+                'title'         => trans('lavero-admin-wafu::wafu.mod_method_allowlist'),
+                'description'   => trans('lavero-admin-wafu::wafu.mod_method_allowlist_desc'),
+                'icon'          => 'icon-exchange-alt',
+                'color'         => 'primary',
+                'action'        => 'Block (HTTP 403 Forbidden)',
+                'action_type'   => 'block',
+                'targets'       => ['HTTP method'],
+                'enabled'       => !empty($settings['mod_method_allowlist']),
+                'patterns'      => (array) config('wafu.modules.method_allowlist.allow', ['GET', 'POST', 'HEAD']),
+                'pattern_count' => 'Methods',
+                'examples'      => [
+                    'PUT /account',
+                    'DELETE /users/1',
+                    'TRACE /',
+                ],
+            ],
+            'uri_rules' => [
+                'setting_key'   => 'mod_uri_rules',
+                'title'         => trans('lavero-admin-wafu::wafu.mod_uri_rules'),
+                'description'   => trans('lavero-admin-wafu::wafu.mod_uri_rules_desc'),
+                'icon'          => 'icon-link',
+                'color'         => 'secondary',
+                'action'        => 'Block (HTTP 403 Forbidden)',
+                'action_type'   => 'block',
+                'targets'       => ['Request URI'],
+                'enabled'       => !empty($settings['mod_uri_rules']),
+                'patterns'      => array_merge(
+                    (array) config('wafu.modules.uri_rules.deny_prefix', []),
+                    (array) ($patterns['uri_deny'] ?? [])
+                ),
+                'pattern_count' => 'URI',
+                'examples'      => [
+                    '/.env',
+                    '/.git/config',
+                    '/vendor/autoload.php',
+                    '/backup.sql',
+                ],
+            ],
             'not_found_abuse' => [
                 'setting_key'   => 'mod_not_found_abuse',
                 'title'         => trans('lavero-admin-wafu::wafu.mod_not_found_abuse'),
@@ -310,6 +356,13 @@ class WafuSettingsController extends Controller
 
     public function save(Request $request): RedirectResponse
     {
+        $endpoint = trim((string) $request->input('remote_rules_endpoint', ''));
+        if (!WafuService::isSafeRulesEndpoint($endpoint)) {
+            admin_toastr(trans('lavero-admin-wafu::wafu.remote_rules_endpoint_invalid'), 'error');
+
+            return redirect()->route('wafu.settings');
+        }
+
         WafuSetting::set('enabled', $request->has('enabled'));
         WafuSetting::set('mode', $request->input('mode', 'enforce') === 'report' ? 'report' : 'enforce');
         WafuSetting::set('auto_block_enabled', $request->has('auto_block_enabled'));
@@ -321,6 +374,20 @@ class WafuSettingsController extends Controller
         WafuSetting::set('excluded_routes', (string) $request->input('excluded_routes', ''));
         WafuSetting::set('ignored_fields', (string) $request->input('ignored_fields', ''));
         WafuSetting::set('sensitive_fields', (string) $request->input('sensitive_fields', ''));
+        WafuSetting::set('access_log_enabled', $request->has('access_log_enabled'));
+        WafuSetting::set('access_log_track_minutes', max(1, min(10080, (int) $request->input('access_log_track_minutes', 60))));
+        WafuSetting::set('remote_rules_enabled', $request->has('remote_rules_enabled'));
+        WafuSetting::set('remote_rules_endpoint', $endpoint);
+        $mergeStrategy = (string) $request->input('remote_rules_merge_strategy', 'remote_wins');
+        WafuSetting::set('remote_rules_merge_strategy', $mergeStrategy === 'local_wins' ? 'local_wins' : 'remote_wins');
+        WafuSetting::set('remote_rules_use_cache_on_error', $request->has('remote_rules_use_cache_on_error'));
+        WafuSetting::set('remote_rules_max_ttl', max(0, (int) $request->input('remote_rules_max_ttl', 86400)));
+        WafuSetting::set('remote_rules_headers', (string) $request->input('remote_rules_headers', ''));
+
+        foreach (WafuService::INSPECTION_BOUNDS as $key => [$min, $max]) {
+            $value = (int) $request->input("inspection_{$key}", WafuService::INSPECTION_DEFAULTS[$key]);
+            WafuSetting::set("inspection_{$key}", max($min, min($max, $value)));
+        }
 
         $modules = [
             'mod_sql_injection',
@@ -332,6 +399,8 @@ class WafuSettingsController extends Controller
             'mod_rate_limit',
             'mod_not_found_abuse',
             'mod_ip_blocklist',
+            'mod_method_allowlist',
+            'mod_uri_rules',
         ];
 
         foreach ($modules as $mod) {
@@ -369,6 +438,18 @@ class WafuSettingsController extends Controller
         WafuSetting::set('not_found_key_by', in_array($nfKeyBy, ['ip', 'ip+uri'], true) ? $nfKeyBy : 'ip');
         $nfAction = (string) $request->input('not_found_action', 'block');
         WafuSetting::set('not_found_action', in_array($nfAction, $validActions, true) ? $nfAction : 'block');
+
+        WafuService::forgetKernel();
+
+        if ($request->input('wafu_action') === 'refresh_remote') {
+            $result = WafuService::refreshRemoteRules();
+            admin_toastr(
+                trans('lavero-admin-wafu::wafu.' . $result['code']),
+                $result['ok'] ? 'success' : 'error'
+            );
+
+            return redirect()->route('wafu.settings');
+        }
 
         admin_toastr(trans('lavero-admin-wafu::wafu.saved_successfully'), 'success');
 

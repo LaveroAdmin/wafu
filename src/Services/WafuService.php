@@ -2,11 +2,18 @@
 
 namespace LaveroAdmin\Admin\Wafu\Services;
 
+use Bespredel\Wafu\Contracts\AuditWriter;
 use Bespredel\Wafu\Core\Context;
 use Bespredel\Wafu\Core\ContextKeys;
 use Bespredel\Wafu\Core\Decision;
 use Bespredel\Wafu\Core\Kernel;
+use Bespredel\Wafu\Core\Net;
+use Bespredel\Wafu\Http\RequestBody;
+use Bespredel\Wafu\RemoteRules\FileCache;
+use Bespredel\Wafu\RemoteRules\HttpClient;
+use Bespredel\Wafu\RemoteRules\RulesManager;
 use Illuminate\Http\Request;
+use LaveroAdmin\Admin\Wafu\Audit\WafuEventAuditWriter;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
@@ -28,6 +35,28 @@ class WafuService
         'rate_limit',
         'not_found_abuse',
         'ip_blocklist',
+        'method_allowlist',
+        'uri_rules',
+    ];
+
+    /**
+     * Local inspection bounds. A remote ruleset cannot change them.
+     * Ceilings match Bespredel\Wafu\Core\InspectionLimits.
+     */
+    public const INSPECTION_BOUNDS = [
+        'max_bytes'        => [1, 16777216],
+        'max_items'        => [1, 100000],
+        'max_depth'        => [1, 512],
+        'pcre_match_limit' => [1, 10000000],
+        'pcre_depth_limit' => [1, 100000],
+    ];
+
+    public const INSPECTION_DEFAULTS = [
+        'max_bytes'        => 1048576,
+        'max_items'        => 10000,
+        'max_depth'        => 32,
+        'pcre_match_limit' => 100000,
+        'pcre_depth_limit' => 1000,
     ];
 
     protected static ?string $cachedKernelHash = null;
@@ -288,8 +317,332 @@ class WafuService
         }
 
         $config['modules'] = $modules;
+        $config['inspection'] = static::getInspectionConfig();
+        $config['access_log'] = static::buildAccessLogConfig((array) ($config['access_log'] ?? []));
+        $config['remote_rules'] = static::buildRemoteRulesConfig((array) ($config['remote_rules'] ?? []));
 
         return $config;
+    }
+
+    public static function isRemoteRulesEnabled(): bool
+    {
+        return static::toBool(
+            WafuSetting::get('remote_rules_enabled', config('wafu.remote_rules.enabled', false)),
+            false
+        );
+    }
+
+    public static function buildRemoteRulesConfig(array $remote): array
+    {
+        $remote['enabled'] = static::isRemoteRulesEnabled();
+
+        $endpoint = WafuSetting::get('remote_rules_endpoint', null);
+        if (is_string($endpoint) && trim($endpoint) !== '') {
+            $remote['endpoint'] = trim($endpoint);
+        }
+
+        $strategy = (string) WafuSetting::get('remote_rules_merge_strategy', $remote['merge_strategy'] ?? 'remote_wins');
+        $remote['merge_strategy'] = $strategy === 'local_wins' ? 'local_wins' : 'remote_wins';
+        $remote['use_cache_on_error'] = static::toBool(
+            WafuSetting::get('remote_rules_use_cache_on_error', $remote['use_cache_on_error'] ?? true),
+            true
+        );
+        $remote['max_ttl'] = max(0, (int) WafuSetting::get('remote_rules_max_ttl', $remote['max_ttl'] ?? 86400));
+
+        $headers = WafuSetting::get('remote_rules_headers', null);
+        if (is_string($headers)) {
+            $remote['headers'] = static::parseHeaderLines($headers);
+        }
+
+        return $remote;
+    }
+
+    public static function isSafeRulesEndpoint(string $endpoint): bool
+    {
+        $endpoint = trim($endpoint);
+        if ($endpoint === '') {
+            return true;
+        }
+
+        if (class_exists(Net::class)) {
+            return Net::isSafeExternalUrl($endpoint);
+        }
+
+        return filter_var($endpoint, FILTER_VALIDATE_URL) !== false
+            && preg_match('#^https?://#i', $endpoint) === 1;
+    }
+
+    /**
+     * @return array{ok: bool, code: string}
+     */
+    public static function refreshRemoteRules(): array
+    {
+        if (!class_exists(RulesManager::class) || !class_exists(HttpClient::class) || !class_exists(FileCache::class)) {
+            return ['ok' => false, 'code' => 'remote_rules_unavailable'];
+        }
+
+        $remote = static::buildRemoteRulesConfig((array) config('wafu.remote_rules', []));
+        if (empty($remote['enabled'])) {
+            return ['ok' => false, 'code' => 'remote_rules_disabled'];
+        }
+
+        $endpoint = trim((string) ($remote['endpoint'] ?? ''));
+        if ($endpoint === '' || !static::isSafeRulesEndpoint($endpoint)) {
+            return ['ok' => false, 'code' => 'remote_rules_endpoint_invalid'];
+        }
+
+        $cache = static::remoteRulesCache($remote);
+        if ($cache === null) {
+            return ['ok' => false, 'code' => 'remote_rules_cache_failed'];
+        }
+
+        $original = $cache->read();
+        if (is_array($original)) {
+            $stale = $original;
+            $stale['_fetched_at'] = 0;
+            try {
+                $cache->write($stale);
+            } catch (\Throwable) {
+                return ['ok' => false, 'code' => 'remote_rules_cache_failed'];
+            }
+        }
+
+        $started = time();
+
+        try {
+            $config = (new RulesManager(new HttpClient(), $cache, $remote))->fetchConfig();
+        } catch (\Throwable) {
+            $config = null;
+        }
+
+        $after = $cache->read();
+        $fetchedAt = is_array($after) ? (int) ($after['_fetched_at'] ?? 0) : 0;
+        $updated = is_array($config) && $fetchedAt >= $started;
+
+        if (!$updated) {
+            if (is_array($original)) {
+                try {
+                    $cache->write($original);
+                } catch (\Throwable) {
+                }
+            }
+
+            return ['ok' => false, 'code' => 'remote_rules_failed'];
+        }
+
+        static::forgetKernel();
+
+        return ['ok' => true, 'code' => 'remote_rules_updated'];
+    }
+
+    /**
+     * @return array{enabled: bool, endpoint: string, merge_strategy: string, max_ttl: int, use_cache_on_error: bool, headers: string, cached: bool, fetched_at: string, ttl: int, etag: string}
+     */
+    public static function remoteRulesStatus(): array
+    {
+        $remote = static::buildRemoteRulesConfig((array) config('wafu.remote_rules', []));
+        $cached = static::remoteRulesCache($remote)?->read();
+        $fetchedAt = is_array($cached) ? (int) ($cached['_fetched_at'] ?? 0) : 0;
+
+        return [
+            'enabled'             => !empty($remote['enabled']),
+            'endpoint'            => (string) ($remote['endpoint'] ?? ''),
+            'merge_strategy'      => (string) ($remote['merge_strategy'] ?? 'remote_wins'),
+            'max_ttl'             => (int) ($remote['max_ttl'] ?? 0),
+            'use_cache_on_error'  => !empty($remote['use_cache_on_error']),
+            'headers'             => static::formatHeaderLines((array) ($remote['headers'] ?? [])),
+            'cached'              => $fetchedAt > 0,
+            'fetched_at'          => $fetchedAt > 0 ? date('Y-m-d H:i:s', $fetchedAt) : '',
+            'ttl'                 => is_array($cached) ? (int) ($cached['_ttl'] ?? 0) : 0,
+            'etag'                => is_array($cached) ? (string) ($cached['_etag'] ?? '') : '',
+        ];
+    }
+
+    public static function parseHeaderLines(string $raw): array
+    {
+        $headers = [];
+        foreach (preg_split('/\r\n|\r|\n/', $raw) ?: [] as $line) {
+            $line = trim($line);
+            if ($line === '' || !str_contains($line, ':')) {
+                continue;
+            }
+
+            [$name, $value] = explode(':', $line, 2);
+            $name = trim($name);
+            $value = trim($value);
+            if ($name === '' || preg_match('/^[A-Za-z0-9-]+$/', $name) !== 1) {
+                continue;
+            }
+
+            $headers[$name] = $value;
+        }
+
+        return $headers;
+    }
+
+    public static function formatHeaderLines(array $headers): string
+    {
+        $lines = [];
+        foreach ($headers as $name => $value) {
+            if (!is_string($name) || !is_scalar($value)) {
+                continue;
+            }
+
+            $lines[] = $name . ': ' . $value;
+        }
+
+        return implode("\n", $lines);
+    }
+
+    protected static function remoteRulesCache(array $remote): ?FileCache
+    {
+        if (!class_exists(FileCache::class)) {
+            return null;
+        }
+
+        $dir = (string) ($remote['cache_dir'] ?? (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wafu-cache'));
+        $file = (string) ($remote['cache_file'] ?? 'ruleset.json');
+        if ($dir === '' || $file === '' || str_contains($dir, "\0") || str_contains($file, "\0") || is_link($dir)) {
+            return null;
+        }
+
+        if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+            return null;
+        }
+
+        try {
+            return new FileCache($dir, $file);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public static function forgetKernel(): void
+    {
+        static::$cachedKernel = null;
+        static::$cachedKernelHash = null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected static function remoteRulesHash(array $remote): array
+    {
+        $cached = !empty($remote['enabled']) ? static::remoteRulesCache($remote)?->read() : null;
+
+        return [
+            'enabled'            => !empty($remote['enabled']),
+            'endpoint'           => (string) ($remote['endpoint'] ?? ''),
+            'merge_strategy'     => (string) ($remote['merge_strategy'] ?? ''),
+            'max_ttl'            => (int) ($remote['max_ttl'] ?? 0),
+            'use_cache_on_error' => !empty($remote['use_cache_on_error']),
+            'headers'            => (array) ($remote['headers'] ?? []),
+            'cache_fetched_at'   => is_array($cached) ? (int) ($cached['_fetched_at'] ?? 0) : 0,
+            'cache_etag'         => is_array($cached) ? (string) ($cached['_etag'] ?? '') : '',
+        ];
+    }
+
+    public static function getInspectionConfig(): array
+    {
+        $base = (array) config('wafu.inspection', []);
+        $result = [];
+
+        foreach (self::INSPECTION_BOUNDS as $key => [$min, $max]) {
+            $value = WafuSetting::get("inspection_{$key}", $base[$key] ?? self::INSPECTION_DEFAULTS[$key]);
+            $result[$key] = max($min, min($max, (int) $value));
+        }
+
+        return $result;
+    }
+
+    public static function isAccessLogEnabled(): bool
+    {
+        return static::toBool(
+            WafuSetting::get('access_log_enabled', config('wafu.access_log.enabled', false)),
+            false
+        );
+    }
+
+    public static function getAccessLogTrackMinutes(): int
+    {
+        $defaultSeconds = (int) config('wafu.access_log.track_seconds', 3600);
+        $defaultMinutes = max(1, (int) ceil($defaultSeconds / 60));
+        $minutes = (int) WafuSetting::get('access_log_track_minutes', $defaultMinutes);
+
+        return max(1, min(10080, $minutes));
+    }
+
+    public static function buildAccessLogConfig(array $access): array
+    {
+        $access['enabled'] = static::isAccessLogEnabled();
+        $access['track_seconds'] = static::getAccessLogTrackMinutes() * 60;
+
+        if (interface_exists(AuditWriter::class)) {
+            $access['writer'] = WafuEventAuditWriter::class;
+        }
+
+        foreach (['max_file_bytes', 'max_value_bytes'] as $key) {
+            if (isset($access[$key])) {
+                $access[$key] = (int) $access[$key];
+            }
+        }
+
+        return $access;
+    }
+
+    /**
+     * Client IP the same way the firewall resolves it.
+     * Only X-Forwarded-For is trusted, and only when the direct peer is a trusted proxy.
+     */
+    public static function resolveClientIp(array $server, array $headers): string
+    {
+        $remote = (string) ($server['REMOTE_ADDR'] ?? '');
+
+        if (!class_exists(Context::class)) {
+            return $remote;
+        }
+
+        try {
+            $context = new Context(
+                $server,
+                [],
+                [],
+                [],
+                $headers,
+                static::getTrustedProxies(),
+                static::toBool(WafuSetting::get('trust_forwarded_headers', config('wafu.trust_forwarded_headers', false)))
+            );
+            $ip = $context->getIp();
+
+            return $ip !== '' ? $ip : $remote;
+        } catch (\Throwable) {
+            return $remote;
+        }
+    }
+
+    /**
+     * Form fields plus JSON, raw bodies, and upload filenames.
+     */
+    public static function buildInspectedBody(Request $request, ?Kernel $kernel): array
+    {
+        $fields = $request->request->all();
+
+        if (class_exists(RequestBody::class)) {
+            $maxDepth = self::INSPECTION_DEFAULTS['max_depth'];
+            if ($kernel !== null && method_exists($kernel, 'getInspectionLimits')) {
+                $maxDepth = $kernel->getInspectionLimits()->maxDepth;
+            }
+
+            $fields = RequestBody::build(
+                $fields,
+                $request->getContent(),
+                $request->headers->get('Content-Type'),
+                RequestBody::collectFileNames($request->files->all()),
+                $maxDepth
+            );
+        }
+
+        return static::stripSensitiveForInspection($fields);
     }
 
     public static function resolveKernel(?Kernel $fallback = null): ?Kernel
@@ -307,14 +660,21 @@ class WafuService
             'trusted_proxies'         => $runtimeConfig['trusted_proxies'],
             'pipeline'                => $runtimeConfig['pipeline'],
             'modules'                 => $runtimeConfig['modules'],
+            'inspection'              => $runtimeConfig['inspection'] ?? [],
+            'access_log'              => $runtimeConfig['access_log'] ?? [],
+            'remote_rules'            => static::remoteRulesHash((array) ($runtimeConfig['remote_rules'] ?? [])),
         ]));
 
         if (static::$cachedKernel !== null && static::$cachedKernelHash === $hash) {
             return static::$cachedKernel;
         }
 
-        static::$cachedKernel = new Kernel($runtimeConfig);
-        static::$cachedKernelHash = $hash;
+        try {
+            static::$cachedKernel = new Kernel($runtimeConfig);
+            static::$cachedKernelHash = $hash;
+        } catch (\Throwable) {
+            return $fallback;
+        }
 
         return static::$cachedKernel;
     }
@@ -406,18 +766,30 @@ class WafuService
         string   $module = 'firewall'
     ): void
     {
-        $ip = $context->getIp() ?: (string)$request->ip();
+        $ip = $context->getIp() ?: static::resolveClientIp($request->server->all(), $context->getHeaders());
+        $report = $context->getAttribute(ContextKeys::REPORT_DECISION);
         $isBlocked = $decision->isBlocked();
-        $reason = $decision->getReason() ?: ($isBlocked ? 'Blocked by WAF' : 'Triggered rule');
-        $status = $decision->getStatus() > 0 ? $decision->getStatus() : 403;
+        $reason = $decision->getReason();
+        $status = $decision->getStatus();
+        $meta = $decision->getMeta();
+
+        if (!$isBlocked && is_array($report)) {
+            $reason = (string) ($report['reason'] ?? $reason);
+            $status = (int) ($report['status'] ?? $status);
+            $meta = is_array($report['meta'] ?? null) ? $report['meta'] : $meta;
+        }
+
+        $reason = $reason !== '' ? $reason : ($isBlocked ? 'Blocked by WAF' : 'Triggered rule');
+        $status = $status > 0 ? $status : 403;
         $match = $context->getAttribute(ContextKeys::MATCH);
+        $module = static::moduleNameFromMatch($match, $module);
 
         $payload = static::sanitizePayload([
             'query'   => Arr::except($request->query->all(), ['_pjax', '_token', '_method']),
-            'body'    => $request->request->all(),
+            'body'    => static::buildInspectedBody($request, null),
             'headers' => Arr::except($context->getHeaders(), ['cookie', 'authorization']),
             'match'   => $match,
-            'meta'    => $decision->getMeta(),
+            'meta'    => $meta,
         ]);
 
         static::logEvent(
@@ -533,6 +905,27 @@ class WafuService
         }
 
         return $result;
+    }
+
+    public static function moduleNameFromMatch(mixed $match, string $fallback): string
+    {
+        if (!is_array($match)) {
+            return $fallback;
+        }
+
+        $class = $match['module'] ?? '';
+        if (!is_string($class) || $class === '') {
+            return $fallback;
+        }
+
+        if (!str_contains($class, '\\')) {
+            return $class;
+        }
+
+        $short = substr($class, strrpos($class, '\\') + 1);
+        $short = preg_replace('/Module$/', '', $short) ?? $short;
+
+        return Str::snake($short);
     }
 
     protected static function isSensitiveLogKey(string $lowerKey, array $custom): bool

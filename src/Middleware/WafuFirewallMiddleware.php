@@ -27,7 +27,12 @@ class WafuFirewallMiddleware
             return $next($request);
         }
 
-        $clientIp = (string) $request->ip();
+        $headers = [];
+        foreach ($request->headers->all() as $name => $values) {
+            $headers[strtolower($name)] = is_array($values) ? implode(', ', $values) : (string) $values;
+        }
+
+        $clientIp = WafuService::resolveClientIp($request->server->all(), $headers);
 
         if (WafuService::isIpWhitelisted($clientIp) || WafuService::isRouteExcluded($request)) {
             return $next($request);
@@ -68,11 +73,6 @@ class WafuFirewallMiddleware
                 return $next($request);
             }
 
-            $headers = [];
-            foreach ($request->headers->all() as $name => $values) {
-                $headers[strtolower($name)] = is_array($values) ? implode(', ', $values) : (string) $values;
-            }
-
             $attributes = [];
             if ($this->logger !== null) {
                 $attributes[ContextKeys::LOGGER] = $this->logger;
@@ -97,7 +97,7 @@ class WafuFirewallMiddleware
             $result = $kernel->handleWithContext(
                 $request->server->all(),
                 WafuService::stripSensitiveForInspection($request->query->all()),
-                WafuService::stripSensitiveForInspection($request->request->all()),
+                WafuService::buildInspectedBody($request, $kernel),
                 $request->cookies->all(),
                 $headers,
                 $attributes,
@@ -164,11 +164,19 @@ class WafuFirewallMiddleware
         // Post-response handling for 404 abuse detection without slowing down client response
         if ($response->getStatusCode() === 404 && isset($this->postResponseData['context'])) {
             try {
-                $kernel->handleResponse(
-                    $this->postResponseData['context'],
+                $context = $this->postResponseData['context'];
+                $beforeMatch = $context->getAttribute(ContextKeys::MATCH);
+                $decision = $kernel->handleResponse(
+                    $context,
                     404,
                     $this->postResponseData['only'] ?? []
                 );
+                $afterMatch = $context->getAttribute(ContextKeys::MATCH);
+                $report = $context->getAttribute(ContextKeys::REPORT_DECISION);
+
+                if ($afterMatch !== $beforeMatch && ($decision->isBlocked() || is_array($report))) {
+                    WafuService::recordDecision($request, $context, $decision, 'not_found_abuse');
+                }
             } catch (\Throwable) {
             }
         }

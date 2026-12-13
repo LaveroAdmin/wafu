@@ -65,6 +65,9 @@ class WafuEventController extends Controller
                     'ip_blocklist'    => 'danger',
                     'rate_limit'      => 'info',
                     'not_found_abuse' => 'secondary',
+                    'method_allowlist' => 'primary',
+                    'uri_rules'       => 'secondary',
+                    'access_log'      => 'dark',
                 ];
                 $color = $colors[$module] ?? 'primary';
 
@@ -74,7 +77,7 @@ class WafuEventController extends Controller
             $grid->column('reason', trans('lavero-admin-wafu::wafu.reason'))->limit(45);
 
             $grid->column('action', trans('lavero-admin-wafu::wafu.action'))->display(function ($action) {
-                $color = $action === 'block' ? 'danger' : 'info';
+                $color = $action === 'block' ? 'danger' : ($action === 'follow' ? 'secondary' : 'info');
                 return "<span class=\"badge bg-{$color}\">" . strtoupper($action) . "</span>";
             });
 
@@ -105,6 +108,9 @@ class WafuEventController extends Controller
                     'ip_blocklist'    => 'IP Blocklist',
                     'rate_limit'      => 'Rate Limit',
                     'not_found_abuse' => '404 Abuse',
+                    'method_allowlist' => 'HTTP Method',
+                    'uri_rules'       => 'URI Rules',
+                    'access_log'      => 'Attacker Journal',
                 ]);
                 $filter->equal('method', trans('lavero-admin-wafu::wafu.method'))->select([
                     'GET'    => 'GET',

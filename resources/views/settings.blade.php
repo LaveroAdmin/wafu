@@ -78,6 +78,141 @@
             <div class="row mb-4 mt-4">
                 <div class="col-md-12">
                     <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
+                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-search"></i></span>
+                        {{ trans('lavero-admin-wafu::wafu.inspection_title') }}
+                    </h5>
+                </div>
+            </div>
+
+            <div class="row mb-4">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.inspection_limits') }}</label>
+                <div class="col-sm-9">
+                    <div class="row g-3">
+                        @foreach(['max_bytes', 'max_items', 'max_depth', 'pcre_match_limit', 'pcre_depth_limit'] as $limitKey)
+                            <div class="col-sm-6 col-lg-4">
+                                <label class="form-label small fw-semibold mb-1" for="inspection_{{ $limitKey }}">{{ trans('lavero-admin-wafu::wafu.inspection_' . $limitKey) }}</label>
+                                <input type="number" min="1" class="form-control" id="inspection_{{ $limitKey }}" name="inspection_{{ $limitKey }}" value="{{ $settings['inspection'][$limitKey] ?? '' }}">
+                            </div>
+                        @endforeach
+                    </div>
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.inspection_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-4 mt-4">
+                <div class="col-md-12">
+                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
+                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-book"></i></span>
+                        {{ trans('lavero-admin-wafu::wafu.access_log_title') }}
+                    </h5>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.access_log_enabled') }}</label>
+                <div class="col-sm-9 d-flex align-items-center">
+                    <div class="form-check form-switch fs-5">
+                        <input class="form-check-input" type="checkbox" name="access_log_enabled" value="1" id="wafuAccessLog" {{ !empty($settings['access_log_enabled']) ? 'checked' : '' }}>
+                        <label class="form-check-label fs-6 ms-2" for="wafuAccessLog">{{ trans('lavero-admin-wafu::wafu.access_log_enabled_desc') }}</label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row mb-4">
+                <label class="col-sm-3 col-form-label fw-bold" for="wafuAccessLogTrack">{{ trans('lavero-admin-wafu::wafu.access_log_track') }}</label>
+                <div class="col-sm-9 col-md-4">
+                    <input type="number" min="1" max="10080" class="form-control" id="wafuAccessLogTrack" name="access_log_track_minutes" value="{{ $settings['access_log_track_minutes'] ?? 60 }}">
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.access_log_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-4 mt-4">
+                <div class="col-md-12">
+                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
+                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-cloud-download-alt"></i></span>
+                        {{ trans('lavero-admin-wafu::wafu.remote_rules_title') }}
+                    </h5>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.remote_rules_enabled') }}</label>
+                <div class="col-sm-9 d-flex align-items-center">
+                    <div class="form-check form-switch fs-5">
+                        <input class="form-check-input" type="checkbox" name="remote_rules_enabled" value="1" id="wafuRemoteRules" {{ !empty($remoteStatus['enabled']) ? 'checked' : '' }}>
+                        <label class="form-check-label fs-6 ms-2" for="wafuRemoteRules">{{ trans('lavero-admin-wafu::wafu.remote_rules_enabled_desc') }}</label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold" for="wafuRemoteEndpoint">{{ trans('lavero-admin-wafu::wafu.remote_rules_endpoint') }}</label>
+                <div class="col-sm-9">
+                    <input type="url" class="form-control font-monospace small" id="wafuRemoteEndpoint" name="remote_rules_endpoint" value="{{ $remoteStatus['endpoint'] ?? '' }}" placeholder="https://raw.githubusercontent.com/BespredeL/wafu/refs/heads/master/ruleset.json">
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.remote_rules_endpoint_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.remote_rules_merge') }}</label>
+                <div class="col-sm-9 col-md-6">
+                    <select name="remote_rules_merge_strategy" class="form-select">
+                        <option value="remote_wins" {{ ($remoteStatus['merge_strategy'] ?? 'remote_wins') === 'remote_wins' ? 'selected' : '' }}>{{ trans('lavero-admin-wafu::wafu.remote_rules_merge_remote') }}</option>
+                        <option value="local_wins" {{ ($remoteStatus['merge_strategy'] ?? '') === 'local_wins' ? 'selected' : '' }}>{{ trans('lavero-admin-wafu::wafu.remote_rules_merge_local') }}</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold" for="wafuRemoteTtl">{{ trans('lavero-admin-wafu::wafu.remote_rules_max_ttl') }}</label>
+                <div class="col-sm-9 col-md-4">
+                    <input type="number" min="0" class="form-control" id="wafuRemoteTtl" name="remote_rules_max_ttl" value="{{ $remoteStatus['max_ttl'] ?? 86400 }}">
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.remote_rules_max_ttl_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.remote_rules_cache_fallback') }}</label>
+                <div class="col-sm-9 d-flex align-items-center">
+                    <div class="form-check form-switch fs-5">
+                        <input class="form-check-input" type="checkbox" name="remote_rules_use_cache_on_error" value="1" id="wafuRemoteCacheFallback" {{ !empty($remoteStatus['use_cache_on_error']) ? 'checked' : '' }}>
+                        <label class="form-check-label fs-6 ms-2" for="wafuRemoteCacheFallback">{{ trans('lavero-admin-wafu::wafu.remote_rules_cache_fallback_desc') }}</label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row mb-3">
+                <label class="col-sm-3 col-form-label fw-bold" for="wafuRemoteHeaders">{{ trans('lavero-admin-wafu::wafu.remote_rules_headers') }}</label>
+                <div class="col-sm-9">
+                    <textarea class="form-control font-monospace small" id="wafuRemoteHeaders" name="remote_rules_headers" rows="3" placeholder="X-WAF-KEY: secret">{{ $remoteStatus['headers'] ?? '' }}</textarea>
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.remote_rules_headers_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-4">
+                <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.remote_rules_status') }}</label>
+                <div class="col-sm-9">
+                    <div class="border rounded-3 p-3 bg-light small">
+                        @if(!empty($remoteStatus['cached']))
+                            <div>{{ trans('lavero-admin-wafu::wafu.remote_rules_fetched_at') }}: <span class="font-monospace">{{ $remoteStatus['fetched_at'] }}</span></div>
+                            <div>{{ trans('lavero-admin-wafu::wafu.remote_rules_ttl') }}: <span class="font-monospace">{{ $remoteStatus['ttl'] }}</span></div>
+                            @if(!empty($remoteStatus['etag']))
+                                <div class="text-truncate">ETag: <span class="font-monospace">{{ $remoteStatus['etag'] }}</span></div>
+                            @endif
+                        @else
+                            <div class="text-muted">{{ trans('lavero-admin-wafu::wafu.remote_rules_not_cached') }}</div>
+                        @endif
+                    </div>
+                    <button type="submit" class="btn btn-outline-primary mt-3" name="wafu_action" value="refresh_remote">
+                        <i class="icon-sync me-1"></i> {{ trans('lavero-admin-wafu::wafu.remote_rules_refresh') }}
+                    </button>
+                    <div class="form-text">{{ trans('lavero-admin-wafu::wafu.remote_rules_refresh_help') }}</div>
+                </div>
+            </div>
+
+            <div class="row mb-4 mt-4">
+                <div class="col-md-12">
+                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
                         <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-ban"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.auto_block_title') }}
                     </h5>
