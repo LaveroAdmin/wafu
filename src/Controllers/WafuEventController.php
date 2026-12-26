@@ -32,7 +32,7 @@ class WafuEventController extends Controller
                     ? '<span class="badge bg-danger ms-1">' . trans('lavero-admin-wafu::wafu.blocked') . '</span>'
                     : '<span class="badge bg-secondary ms-1">' . trans('lavero-admin-wafu::wafu.active') . '</span>';
 
-                return "<code>{$ip}</code>{$badge}";
+                return '<code>' . e((string) $ip) . '</code>' . $badge;
             })->sortable();
 
             $grid->column('method', trans('lavero-admin-wafu::wafu.method'))->display(function ($method) {
@@ -44,9 +44,9 @@ class WafuEventController extends Controller
                     'PATCH'  => 'info',
                     'HEAD'   => 'secondary',
                 ];
-                $color = $colors[strtoupper($method)] ?? 'secondary';
+                $color = $colors[strtoupper((string) $method)] ?? 'secondary';
 
-                return "<span class=\"badge bg-{$color}\">{$method}</span>";
+                return '<span class="badge bg-' . e($color) . '">' . e((string) $method) . '</span>';
             })->sortable();
 
             $grid->column('uri', trans('lavero-admin-wafu::wafu.uri'))->display(function ($uri) {

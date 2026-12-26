@@ -86,45 +86,31 @@ class WafuBlock extends Model
         }
 
         [$subnet, $bits] = explode('/', $cidr, 2);
-        $bits = (int) $bits;
-
-        // IPv4 CIDR check
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $ipLong = ip2long($ip);
-            $subnetLong = ip2long($subnet);
-            $mask = -1 << (32 - $bits);
-            $subnetLong &= $mask;
-
-            return ($ipLong & $mask) === $subnetLong;
+        if (!ctype_digit(trim($bits))) {
+            return false;
         }
 
-        // IPv6 CIDR check
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) && filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            $ipBin = inet_pton($ip);
-            $subnetBin = inet_pton($subnet);
+        $bitsInt = (int) trim($bits);
+        $isV4 = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+            && filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        $isV6 = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false
+            && filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
 
-            if ($ipBin === false || $subnetBin === false) {
-                return false;
-            }
-
-            $bytes = (int) ($bits / 8);
-            $remainingBits = $bits % 8;
-
-            if ($bytes > 0 && substr($ipBin, 0, $bytes) !== substr($subnetBin, 0, $bytes)) {
-                return false;
-            }
-
-            if ($remainingBits > 0) {
-                $mask = 0xFF << (8 - $remainingBits);
-                if ((ord($ipBin[$bytes]) & $mask) !== (ord($subnetBin[$bytes]) & $mask)) {
-                    return false;
-                }
-            }
-
-            return true;
+        if ($isV4 && ($bitsInt < 0 || $bitsInt > 32)) {
+            return false;
+        }
+        if ($isV6 && ($bitsInt < 0 || $bitsInt > 128)) {
+            return false;
+        }
+        if (!$isV4 && !$isV6) {
+            return false;
         }
 
-        return false;
+        try {
+            return \Symfony\Component\HttpFoundation\IpUtils::checkIp($ip, $subnet . '/' . $bitsInt);
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     public static function block(string $ip, string $reason = ''): static

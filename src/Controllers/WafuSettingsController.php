@@ -430,7 +430,17 @@ class WafuSettingsController extends Controller
                 WafuSetting::set("mod_{$mod}_targets", $targets);
             }
 
-            WafuSetting::set("mod_{$mod}_custom_patterns", (string) $request->input("mod_{$mod}_custom_patterns", ''));
+            $rawPatterns = (string) $request->input("mod_{$mod}_custom_patterns", '');
+            $patternLines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $rawPatterns) ?: [])));
+            foreach ($patternLines as $patternLine) {
+                if (@preg_match($patternLine, '') === false) {
+                    admin_toastr("Invalid regex pattern in {$mod}: {$patternLine}", 'error');
+
+                    return back()->withInput();
+                }
+            }
+
+            WafuSetting::set("mod_{$mod}_custom_patterns", implode("\n", $patternLines));
         }
 
         WafuSetting::set('rate_limit_limit', max(1, (int) $request->input('rate_limit_limit', 120)));

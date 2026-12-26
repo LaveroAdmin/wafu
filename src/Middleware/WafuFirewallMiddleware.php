@@ -13,8 +13,6 @@ use Symfony\Component\HttpFoundation\Response;
 
 class WafuFirewallMiddleware
 {
-    protected ?array $postResponseData = null;
-
     public function __construct(
         protected ?Kernel $kernel = null,
         protected ?LoggerInterface $logger = null
@@ -136,11 +134,11 @@ class WafuFirewallMiddleware
                 WafuService::recordDecision($request, $context, $decision, $detectedModule);
             }
 
-            $this->postResponseData = [
-                'kernel' => $kernel,
+            $request->attributes->set('_wafu_post_response_data', [
+                'kernel'  => $kernel,
                 'context' => $context,
-                'only' => $only,
-            ];
+                'only'    => $only,
+            ]);
         }
 
         return $next($request);
@@ -152,24 +150,25 @@ class WafuFirewallMiddleware
      */
     public function terminate(Request $request, Response $response): void
     {
-        if ($this->postResponseData === null) {
+        $postResponseData = $request->attributes->get('_wafu_post_response_data');
+        if (!is_array($postResponseData)) {
             return;
         }
 
-        $kernel = $this->postResponseData['kernel'] ?? $this->kernel;
+        $kernel = $postResponseData['kernel'] ?? $this->kernel;
         if ($kernel === null) {
             return;
         }
 
         // Post-response handling for 404 abuse detection without slowing down client response
-        if ($response->getStatusCode() === 404 && isset($this->postResponseData['context'])) {
+        if ($response->getStatusCode() === 404 && isset($postResponseData['context'])) {
             try {
-                $context = $this->postResponseData['context'];
+                $context = $postResponseData['context'];
                 $beforeMatch = $context->getAttribute(ContextKeys::MATCH);
                 $decision = $kernel->handleResponse(
                     $context,
                     404,
-                    $this->postResponseData['only'] ?? []
+                    $postResponseData['only'] ?? []
                 );
                 $afterMatch = $context->getAttribute(ContextKeys::MATCH);
                 $report = $context->getAttribute(ContextKeys::REPORT_DECISION);

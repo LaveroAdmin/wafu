@@ -368,8 +368,27 @@ class WafuService
             return Net::isSafeExternalUrl($endpoint);
         }
 
-        return filter_var($endpoint, FILTER_VALIDATE_URL) !== false
-            && preg_match('#^https?://#i', $endpoint) === 1;
+        if (filter_var($endpoint, FILTER_VALIDATE_URL) === false) {
+            return false;
+        }
+
+        $parsed = parse_url($endpoint);
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
+        $host = strtolower((string) ($parsed['host'] ?? ''));
+        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+            return false;
+        }
+
+        if ($host === 'localhost' || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
+            return false;
+        }
+
+        $ip = filter_var($host, FILTER_VALIDATE_IP) ? $host : gethostbyname($host);
+        if (filter_var($ip, FILTER_VALIDATE_IP)) {
+            return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        }
+
+        return false;
     }
 
     /**
@@ -528,17 +547,33 @@ class WafuService
      */
     protected static function remoteRulesHash(array $remote): array
     {
-        $cached = !empty($remote['enabled']) ? static::remoteRulesCache($remote)?->read() : null;
+        $enabled = !empty($remote['enabled']);
+        $dir = (string) ($remote['cache_dir'] ?? (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wafu-cache'));
+        $file = (string) ($remote['cache_file'] ?? 'ruleset.json');
+        $cachePath = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $file;
+        $mtime = ($enabled && is_file($cachePath)) ? (int) @filemtime($cachePath) : 0;
+        $size = ($enabled && is_file($cachePath)) ? (int) @filesize($cachePath) : 0;
+
+        $meta = $enabled
+            ? Cache::remember('wafu_remote_rules_meta:' . md5($cachePath . '|' . $mtime . '|' . $size), 60, static function () use ($remote) {
+                $cached = static::remoteRulesCache($remote)?->read();
+
+                return [
+                    'fetched_at' => is_array($cached) ? (int) ($cached['_fetched_at'] ?? 0) : 0,
+                    'etag'       => is_array($cached) ? (string) ($cached['_etag'] ?? '') : '',
+                ];
+            })
+            : ['fetched_at' => 0, 'etag' => ''];
 
         return [
-            'enabled'            => !empty($remote['enabled']),
+            'enabled'            => $enabled,
             'endpoint'           => (string) ($remote['endpoint'] ?? ''),
             'merge_strategy'     => (string) ($remote['merge_strategy'] ?? ''),
             'max_ttl'            => (int) ($remote['max_ttl'] ?? 0),
             'use_cache_on_error' => !empty($remote['use_cache_on_error']),
             'headers'            => (array) ($remote['headers'] ?? []),
-            'cache_fetched_at'   => is_array($cached) ? (int) ($cached['_fetched_at'] ?? 0) : 0,
-            'cache_etag'         => is_array($cached) ? (string) ($cached['_etag'] ?? '') : '',
+            'cache_fetched_at'   => (int) ($meta['fetched_at'] ?? 0),
+            'cache_etag'         => (string) ($meta['etag'] ?? ''),
         ];
     }
 
@@ -716,11 +751,6 @@ class WafuService
         return (bool) $value;
     }
 
-    public static function getActiveBlockedIps(): array
-    {
-        return WafuBlock::isBlocked('0.0.0.0') ? [] : []; // cached through WafuBlock
-    }
-
     /**
      * Non-blocking event logging.
      * Dispatches event writing via queue/afterResponse so the HTTP response is never delayed.
@@ -871,8 +901,9 @@ class WafuService
     }
 
     /**
-     * Strip password/CSRF fields before passing request data to WAFU Kernel inspection,
-     * preventing false positives (e.g. SQLi/XSS) on legitimate password characters.
+     * Strip CSRF tokens and explicitly configured ignored fields before WAFU Kernel inspection.
+     * Avoids blanket substring exclusions on `password` across all routes so attackers cannot
+     * bypass WAF inspection by naming arbitrary parameters `*password*`.
      */
     public static function stripSensitiveForInspection(array $data): array
     {
@@ -886,8 +917,6 @@ class WafuService
             if (
                 in_array($lowerKey, self::INSPECTION_EXCLUDED_KEYS, true)
                 || in_array($lowerKey, $custom, true)
-                || str_contains($lowerKey, 'password')
-                || str_contains($lowerKey, 'passwd')
             ) {
                 continue;
             }
@@ -905,6 +934,11 @@ class WafuService
     {
         $dbSensitive = static::parseList((string) WafuSetting::get('sensitive_fields', ''));
         $custom = array_map('strtolower', array_merge((array) config('wafu.sensitive_fields', []), $dbSensitive));
+
+        if (class_exists(\LaveroAdmin\Admin\Support\SensitiveDataRedactor::class)) {
+            return \LaveroAdmin\Admin\Support\SensitiveDataRedactor::redactArray($payload, $custom);
+        }
+
         $result = [];
 
         foreach ($payload as $key => $value) {
