@@ -22,8 +22,8 @@
         <div class="tab-pane fade show active" id="wafu-general-pane" role="tabpanel">
             <div class="row mb-4">
                 <div class="col-md-12">
-                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
-                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-sliders-h"></i></span>
+                    <h5 class="border-bottom pb-2 fw-bold d-flex align-items-center">
+                        <span class="la-badge la-badge--primary-soft me-2"><i class="icon-sliders-h"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.general_protection') }}
                     </h5>
                 </div>
@@ -51,7 +51,7 @@
                     <div class="form-check">
                         <input class="form-check-input" type="radio" name="mode" id="modeReport" value="report" {{ ($settings['mode'] ?? '') === 'report' ? 'checked' : '' }}>
                         <label class="form-check-label" for="modeReport">
-                            <span class="badge bg-info text-dark me-1">{{ trans('lavero-admin-wafu::wafu.mode_report') }}</span> {{ trans('lavero-admin-wafu::wafu.mode_report_desc') }}
+                            <span class="la-badge la-badge--info me-1">{{ trans('lavero-admin-wafu::wafu.mode_report') }}</span> {{ trans('lavero-admin-wafu::wafu.mode_report_desc') }}
                         </label>
                     </div>
                 </div>
@@ -77,8 +77,8 @@
 
             <div class="row mb-4 mt-4">
                 <div class="col-md-12">
-                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
-                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-search"></i></span>
+                    <h5 class="border-bottom pb-2 fw-bold d-flex align-items-center">
+                        <span class="la-badge la-badge--primary-soft me-2"><i class="icon-search"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.inspection_title') }}
                     </h5>
                 </div>
@@ -101,8 +101,8 @@
 
             <div class="row mb-4 mt-4">
                 <div class="col-md-12">
-                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
-                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-book"></i></span>
+                    <h5 class="border-bottom pb-2 fw-bold d-flex align-items-center">
+                        <span class="la-badge la-badge--primary-soft me-2"><i class="icon-book"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.access_log_title') }}
                     </h5>
                 </div>
@@ -156,8 +156,8 @@
 
             <div class="row mb-4 mt-4">
                 <div class="col-md-12">
-                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
-                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-cloud-download-alt"></i></span>
+                    <h5 class="border-bottom pb-2 fw-bold d-flex align-items-center">
+                        <span class="la-badge la-badge--primary-soft me-2"><i class="icon-cloud-download-alt"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.remote_rules_title') }}
                     </h5>
                 </div>
@@ -220,7 +220,7 @@
             <div class="row mb-4">
                 <label class="col-sm-3 col-form-label fw-bold">{{ trans('lavero-admin-wafu::wafu.remote_rules_status') }}</label>
                 <div class="col-sm-9">
-                    <div class="border rounded-3 p-3 bg-light small">
+                    <div class="border rounded-3 p-3 small" style="background: var(--la-surface-subtle);">
                         @if(!empty($remoteStatus['cached']))
                             <div>{{ trans('lavero-admin-wafu::wafu.remote_rules_fetched_at') }}: <span class="font-monospace">{{ $remoteStatus['fetched_at'] }}</span></div>
                             <div>{{ trans('lavero-admin-wafu::wafu.remote_rules_ttl') }}: <span class="font-monospace">{{ $remoteStatus['ttl'] }}</span></div>
@@ -240,8 +240,8 @@
 
             <div class="row mb-4 mt-4">
                 <div class="col-md-12">
-                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
-                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-ban"></i></span>
+                    <h5 class="border-bottom pb-2 fw-bold d-flex align-items-center">
+                        <span class="la-badge la-badge--primary-soft me-2"><i class="icon-ban"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.auto_block_title') }}
                     </h5>
                 </div>
@@ -276,8 +276,8 @@
 
             <div class="row mb-4 mt-4">
                 <div class="col-md-12">
-                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
-                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-filter"></i></span>
+                    <h5 class="border-bottom pb-2 fw-bold d-flex align-items-center">
+                        <span class="la-badge la-badge--primary-soft me-2"><i class="icon-filter"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.exclusions_title') }}
                     </h5>
                 </div>
@@ -319,8 +319,8 @@
         <div class="tab-pane fade" id="wafu-modules-pane" role="tabpanel">
             <div class="row mb-4">
                 <div class="col-md-12">
-                    <h5 class="border-bottom pb-2 text-dark fw-bold d-flex align-items-center">
-                        <span class="badge bg-primary text-dark me-2 px-2 py-1"><i class="icon-shield-alt"></i></span>
+                    <h5 class="border-bottom pb-2 fw-bold d-flex align-items-center">
+                        <span class="la-badge la-badge--primary-soft me-2"><i class="icon-shield-alt"></i></span>
                         {{ trans('lavero-admin-wafu::wafu.security_modules') }}
                     </h5>
                 </div>
@@ -342,7 +342,7 @@
                                             <i class="{{ $mod['icon'] }}"></i>
                                         </div>
                                         <div>
-                                            <h6 class="card-title fw-bold mb-1 text-dark">{{ $mod['title'] }}</h6>
+                                            <h6 class="card-title fw-bold mb-1">{{ $mod['title'] }}</h6>
                                             <div class="d-flex align-items-center gap-2">
                                                 <span class="badge bg-secondary-subtle text-secondary border px-2 py-1" style="font-size: 0.725rem;">
                                                     {{ is_numeric($mod['pattern_count']) ? $mod['pattern_count'] . ' ' . trans('lavero-admin-wafu::wafu.rules') : $mod['pattern_count'] }}
@@ -361,7 +361,7 @@
 
                                 @if($isConfigurable)
                                     <div class="collapse mb-3" id="config_{{ $key }}">
-                                        <div class="p-3 rounded-3 bg-light border small">
+                                        <div class="p-3 rounded-3 border small" style="background: var(--la-surface-subtle);">
                                             @if($isPatternMod)
                                                 <div class="mb-2">
                                                     <label class="form-label fw-semibold mb-1">{{ trans('lavero-admin-wafu::wafu.module_action') }}</label>
@@ -450,7 +450,7 @@
 
                                 <div class="d-flex align-items-center justify-content-between pt-3 border-top mt-auto gap-2">
                                     <div class="text-truncate me-auto">
-                                        <span class="badge bg-light text-dark border small" title="{{ implode(', ', $mod['targets']) }}">
+                                        <span class="la-badge la-badge--neutral small" title="{{ implode(', ', $mod['targets']) }}">
                                             <i class="icon-bullseye text-muted me-1"></i>{{ trans_choice('lavero-admin-wafu::wafu.targets_scope', count($mod['targets']), ['count' => count($mod['targets'])]) }}
                                         </span>
                                     </div>
@@ -484,13 +484,13 @@
 <div class="modal fade" id="wafuRulesModal" tabindex="-1" aria-labelledby="wafuRulesModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content shadow border-0" style="border-radius: 12px;">
-            <div class="modal-header border-bottom py-3 px-4 bg-light">
+            <div class="modal-header border-bottom py-3 px-4">
                 <div class="d-flex align-items-center">
                     <div id="modalModuleIconWrap" class="rounded-3 p-2 me-3 d-flex align-items-center justify-content-center" style="width: 40px; height: 40px; font-size: 1.2rem;">
                         <i id="modalModuleIcon"></i>
                     </div>
                     <div>
-                        <h5 class="modal-title fw-bold text-dark mb-0" id="wafuRulesModalLabel"></h5>
+                        <h5 class="modal-title fw-bold mb-0" id="wafuRulesModalLabel"></h5>
                         <small class="text-muted" id="modalModuleDesc"></small>
                     </div>
                 </div>
@@ -500,15 +500,15 @@
                 <!-- Meta Info Badges -->
                 <div class="row g-3 mb-4">
                     <div class="col-md-6">
-                        <div class="p-3 rounded-3 bg-light border">
+                        <div class="p-3 rounded-3 border" style="background: var(--la-surface-subtle);">
                             <div class="text-muted small mb-1 fw-bold"><i class="icon-bullseye text-primary me-1"></i>{{ trans('lavero-admin-wafu::wafu.inspection_targets') }}</div>
                             <div id="modalTargets" class="d-flex flex-wrap gap-1 mt-1"></div>
                         </div>
                     </div>
                     <div class="col-md-6">
-                        <div class="p-3 rounded-3 bg-light border">
+                        <div class="p-3 rounded-3 border" style="background: var(--la-surface-subtle);">
                             <div class="text-muted small mb-1 fw-bold"><i class="icon-ban text-danger me-1"></i>{{ trans('lavero-admin-wafu::wafu.action_on_match') }}</div>
-                            <div id="modalAction" class="fw-semibold text-dark mt-1"></div>
+                            <div id="modalAction" class="fw-semibold mt-1"></div>
                         </div>
                     </div>
                 </div>
@@ -516,7 +516,7 @@
                 <!-- Signatures & Rules List -->
                 <div class="mb-4">
                     <div class="d-flex align-items-center justify-content-between mb-2">
-                        <h6 class="fw-bold text-dark mb-0 d-flex align-items-center">
+                        <h6 class="fw-bold mb-0 d-flex align-items-center">
                             <i class="icon-list-ul text-primary me-2"></i>
                             <span>{{ trans('lavero-admin-wafu::wafu.active_signatures') }}</span>
                             <span id="modalPatternCount" class="badge bg-secondary ms-2"></span>
@@ -529,13 +529,13 @@
                     </div>
 
                     <!-- Patterns Container -->
-                    <div id="modalPatternsList" class="rounded-3 border overflow-auto p-2 bg-light font-monospace small" style="max-height: 240px;">
+                    <div id="modalPatternsList" class="rounded-3 border overflow-auto p-2 font-monospace small" style="max-height: 240px; background: var(--la-surface-subtle);">
                     </div>
                 </div>
 
                 <!-- Examples of Blocked Threats -->
                 <div>
-                    <h6 class="fw-bold text-dark mb-2 d-flex align-items-center">
+                    <h6 class="fw-bold mb-2 d-flex align-items-center">
                         <i class="icon-shield-virus text-warning me-2"></i>
                         <span>{{ trans('lavero-admin-wafu::wafu.examples_blocked') }}</span>
                     </h6>
@@ -543,7 +543,7 @@
                     </ul>
                 </div>
             </div>
-            <div class="modal-footer border-top py-2 px-4 bg-light">
+            <div class="modal-footer border-top py-2 px-4">
                 <button type="button" class="btn btn-secondary px-4" data-bs-dismiss="modal">{{ trans('lavero-admin-wafu::wafu.close') }}</button>
             </div>
         </div>
@@ -666,8 +666,9 @@ body.dark-mode .wafu-pattern-row {
             examplesWrap.innerHTML = '';
             (mod.examples || []).forEach(function(ex) {
                 var li = document.createElement('li');
-                li.className = 'list-group-item bg-light text-dark font-monospace py-2 px-3 border-0 border-bottom';
-                li.innerHTML = '<i class="icon-exclamation-triangle text-warning me-2"></i><code>' + escapeHtml(ex) + '</code>';
+                li.className = 'list-group-item font-monospace py-2 px-3 border-0 border-bottom';
+                li.style.background = 'var(--la-surface-subtle)';
+                li.innerHTML = '<i class="icon-exclamation-triangle text-warning me-2"></i><code class="la-code">' + escapeHtml(ex) + '</code>';
                 examplesWrap.appendChild(li);
             });
 

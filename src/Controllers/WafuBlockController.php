@@ -22,7 +22,7 @@ class WafuBlockController extends Controller
 
             $grid->column('id', __('admin.id'))->sortable();
             $grid->column('ip', trans('lavero-admin-wafu::wafu.ip_cidr'))->display(function ($ip) {
-                return "<code>{$ip}</code>";
+                return '<code class="la-code">' . e((string) $ip) . '</code>';
             })->sortable();
 
             $grid->column('reason', trans('lavero-admin-wafu::wafu.reason'))->limit(50);

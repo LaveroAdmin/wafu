@@ -32,7 +32,7 @@ class WafuEventController extends Controller
                     ? '<span class="badge bg-danger ms-1">' . trans('lavero-admin-wafu::wafu.blocked') . '</span>'
                     : '<span class="badge bg-secondary ms-1">' . trans('lavero-admin-wafu::wafu.active') . '</span>';
 
-                return '<code>' . e((string) $ip) . '</code>' . $badge;
+                return '<code class="la-code">' . e((string) $ip) . '</code>' . $badge;
             })->sortable();
 
             $grid->column('method', trans('lavero-admin-wafu::wafu.method'))->display(function ($method) {
@@ -201,7 +201,7 @@ HTML;
                     return '<em>' . trans('admin.none') . '</em>';
                 }
                 $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-                return "<pre class=\"bg-light p-3 border rounded\"><code>" . htmlspecialchars($json) . "</code></pre>";
+                return '<pre class="la-code-block mb-0">' . htmlspecialchars((string) $json) . '</pre>';
             });
 
             $content->body($show);
