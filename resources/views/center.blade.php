@@ -11,7 +11,7 @@
 
 <div class="wafu-center d-flex flex-column gap-3" data-wafu-center-initialized="0" data-dry-run-url="{{ $dryRunUrl }}" data-csrf="{{ $csrf }}">
     {{-- Top Toolbar --}}
-    <div class="la-toolbar d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <div class="la-toolbar mb-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
         <div class="la-segmented" role="group" aria-label="{{ trans('lavero-admin-wafu::wafu.time_window') }}">
             @foreach([1 => '24h', 7 => '7d', 30 => '30d'] as $d => $label)
                 <a href="{{ route('wafu.center', ['days' => $d, 'status' => $statusFilter]) }}"
@@ -51,69 +51,61 @@
     {{-- KPI Row --}}
     <div class="row g-3">
         <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.posture_score') }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $postureInfo['score'] }}<span class="fs-6 text-muted fw-normal"> / 100</span></div>
-                        <div class="small">
-                            <span class="la-badge la-badge--{{ $postureInfo['badge'] }}">{{ trans('lavero-admin-wafu::wafu.posture_' . $postureInfo['level']) }}</span>
-                        </div>
-                    </div>
-                    <div class="la-kpi-icon">
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.posture_score') }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--{{ $postureInfo['badge'] === 'success' ? 'success' : ($postureInfo['badge'] === 'danger' ? 'danger' : ($postureInfo['badge'] === 'warning' ? 'warning' : 'info')) }}">
                         <i class="icon-shield-alt"></i>
                     </div>
                 </div>
+                <div class="la-kpi__value">{{ $postureInfo['score'] }}<span class="fs-6 text-muted fw-normal"> / 100</span></div>
+                <div class="la-kpi__meta">
+                    <span class="la-badge la-badge--{{ $postureInfo['badge'] }}">{{ trans('lavero-admin-wafu::wafu.posture_' . $postureInfo['level']) }}</span>
+                </div>
             </div>
         </div>
 
         <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.attacks_in_period', ['days' => $days]) }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $totals['events'] ?? 0 }}</div>
-                        <div class="small text-muted">
-                            {{ trans('lavero-admin-wafu::wafu.unique_ips') }}: {{ $totals['unique_ips'] ?? 0 }}
-                        </div>
-                    </div>
-                    <div class="la-kpi-icon">
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.attacks_in_period', ['days' => $days]) }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--warning">
                         <i class="icon-bolt"></i>
                     </div>
                 </div>
-            </div>
-        </div>
-
-        <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.active_blocks') }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $totals['active_blocks'] ?? 0 }}</div>
-                        <div class="small">
-                            <a href="{{ admin_url('wafu/blocks') }}" class="text-decoration-none">{{ trans('lavero-admin-wafu::wafu.blocks') }}</a>
-                        </div>
-                    </div>
-                    <div class="la-kpi-icon">
-                        <i class="icon-ban"></i>
-                    </div>
+                <div class="la-kpi__value">{{ $totals['events'] ?? 0 }}</div>
+                <div class="la-kpi__meta">
+                    {{ trans('lavero-admin-wafu::wafu.unique_ips') }}: {{ $totals['unique_ips'] ?? 0 }}
                 </div>
             </div>
         </div>
 
         <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.pending_suggestions') }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $counts['pending'] ?? 0 }}</div>
-                        <div class="small text-muted">
-                            {{ trans('lavero-admin-wafu::wafu.applied') }}: {{ $counts['applied'] ?? 0 }}
-                        </div>
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.active_blocks') }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--danger">
+                        <i class="icon-ban"></i>
                     </div>
-                    <div class="la-kpi-icon">
+                </div>
+                <div class="la-kpi__value">{{ $totals['active_blocks'] ?? 0 }}</div>
+                <div class="la-kpi__meta">
+                    <a href="{{ admin_url('wafu/blocks') }}" class="text-decoration-none">{{ trans('lavero-admin-wafu::wafu.blocks') }}</a>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-6 col-xl-3">
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.pending_suggestions') }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--primary">
                         <i class="icon-lightbulb"></i>
                     </div>
+                </div>
+                <div class="la-kpi__value">{{ $counts['pending'] ?? 0 }}</div>
+                <div class="la-kpi__meta">
+                    {{ trans('lavero-admin-wafu::wafu.applied') }}: {{ $counts['applied'] ?? 0 }}
                 </div>
             </div>
         </div>
@@ -231,7 +223,7 @@
                                     @foreach($hotspots as $spot)
                                         <tr>
                                             <td class="ps-3 text-break"><code class="la-code">{{ $spot['uri'] }}</code></td>
-                                            <td><span class="la-badge la-badge--secondary">{{ $spot['primary_module'] }}</span></td>
+                                            <td><span class="la-badge la-badge--neutral">{{ $spot['primary_module'] }}</span></td>
                                             <td class="text-end la-tabular">{{ $spot['unique_ips'] }}</td>
                                             <td class="text-end pe-3 la-tabular">{{ $spot['count'] }}</td>
                                         </tr>
@@ -276,10 +268,10 @@
                             <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">
                                 <div class="d-flex flex-column gap-1 flex-grow-1">
                                     <div class="d-flex flex-wrap align-items-center gap-2">
-                                        <span class="la-badge la-badge--{{ $sug->severity === 'critical' ? 'danger' : ($sug->severity === 'high' ? 'warning' : ($sug->severity === 'medium' ? 'info' : 'secondary')) }}">
+                                        <span class="la-badge la-badge--{{ $sug->severity === 'critical' ? 'danger' : ($sug->severity === 'high' ? 'warning' : ($sug->severity === 'medium' ? 'info' : 'neutral')) }}">
                                             {{ trans('lavero-admin-wafu::wafu.severity_' . $sug->severity) }}
                                         </span>
-                                        <span class="la-badge la-badge--secondary">{{ $sug->type }}</span>
+                                        <span class="la-badge la-badge--neutral">{{ $sug->type }}</span>
                                         @if($sug->module)
                                             <code class="la-code">{{ $sug->module }}</code>
                                         @endif
@@ -322,7 +314,8 @@
                                             </button>
                                         </form>
                                     @else
-                                        <span class="la-pill la-pill--{{ $sug->status === 'applied' ? 'success' : 'secondary' }}">
+                                        <span class="la-pill">
+                                            <span class="la-dot {{ $sug->status === 'applied' ? 'la-dot--success' : '' }}"></span>
                                             {{ trans('lavero-admin-wafu::wafu.status_' . $sug->status) }}
                                         </span>
                                     @endif

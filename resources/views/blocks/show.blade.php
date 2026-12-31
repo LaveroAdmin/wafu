@@ -24,14 +24,14 @@
                         <i class="icon-copy me-1"></i>{{ trans('lavero-admin-wafu::wafu.copy_pattern') }}
                     </button>
                     @if($block->is_blocked)
-                        <span class="la-pill la-pill--danger">{{ strtoupper(trans('lavero-admin-wafu::wafu.blocked')) }}</span>
+                        <span class="la-pill"><span class="la-dot la-dot--danger"></span>{{ strtoupper(trans('lavero-admin-wafu::wafu.blocked')) }}</span>
                     @else
-                        <span class="la-pill la-pill--success">{{ strtoupper(trans('lavero-admin-wafu::wafu.unblocked')) }}</span>
+                        <span class="la-pill"><span class="la-dot la-dot--success"></span>{{ strtoupper(trans('lavero-admin-wafu::wafu.unblocked')) }}</span>
                     @endif
-                    <span class="la-badge la-badge--{{ $risk['badge'] }}">
+                    <span class="la-badge la-badge--{{ $risk['badge'] === 'secondary' ? 'neutral' : $risk['badge'] }}">
                         {{ trans('lavero-admin-wafu::wafu.risk_score') }}: {{ $risk['score'] }}/100 ({{ trans('lavero-admin-wafu::wafu.severity_' . $risk['level']) }})
                     </span>
-                    <span class="la-badge la-badge--secondary">
+                    <span class="la-badge la-badge--neutral">
                         {{ $dossier['is_cidr'] ? 'CIDR' : 'IP' }}
                     </span>
                     <span class="la-badge la-badge--{{ $dossier['is_auto_block'] ? 'warning' : 'info' }}">
@@ -95,68 +95,60 @@
     {{-- KPI Row --}}
     <div class="row g-3">
         <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.risk_score') }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $risk['score'] }}<span class="fs-6 text-muted fw-normal"> / 100</span></div>
-                        <div class="small text-muted">{{ trans('lavero-admin-wafu::wafu.severity_' . $risk['level']) }}</div>
-                    </div>
-                    <div class="la-kpi-icon">
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.risk_score') }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--{{ $risk['badge'] === 'danger' ? 'danger' : ($risk['badge'] === 'warning' ? 'warning' : ($risk['badge'] === 'info' ? 'info' : 'primary')) }}">
                         <i class="icon-shield-alt"></i>
                     </div>
                 </div>
+                <div class="la-kpi__value">{{ $risk['score'] }}<span class="fs-6 text-muted fw-normal"> / 100</span></div>
+                <div class="la-kpi__meta">{{ trans('lavero-admin-wafu::wafu.severity_' . $risk['level']) }}</div>
             </div>
         </div>
 
         <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.total_events') }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $totals['events'] ?? 0 }}</div>
-                        <div class="small text-muted">
-                            {{ trans('lavero-admin-wafu::wafu.blocked') }}: {{ $totals['blocked'] ?? 0 }}
-                            &middot; Report: {{ $totals['report'] ?? 0 }}
-                        </div>
-                    </div>
-                    <div class="la-kpi-icon">
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.total_events') }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--info">
                         <i class="icon-list"></i>
                     </div>
                 </div>
-            </div>
-        </div>
-
-        <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.journal_entries') }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $totals['journals'] ?? 0 }}</div>
-                        <div class="small text-muted">
-                            {{ trans('lavero-admin-wafu::wafu.unique_ips') }}: {{ $totals['unique_ips'] ?? 0 }}
-                        </div>
-                    </div>
-                    <div class="la-kpi-icon">
-                        <i class="icon-book"></i>
-                    </div>
+                <div class="la-kpi__value">{{ $totals['events'] ?? 0 }}</div>
+                <div class="la-kpi__meta">
+                    {{ trans('lavero-admin-wafu::wafu.blocked') }}: {{ $totals['blocked'] ?? 0 }}
+                    &middot; Report: {{ $totals['report'] ?? 0 }}
                 </div>
             </div>
         </div>
 
         <div class="col-6 col-xl-3">
-            <div class="card la-kpi h-100">
-                <div class="card-body d-flex align-items-center justify-content-between gap-2">
-                    <div>
-                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.unique_uris_vectors') }}</div>
-                        <div class="fs-3 fw-bold la-tabular">{{ $totals['unique_uris'] ?? 0 }} <span class="fs-6 text-muted fw-normal">/ {{ $totals['unique_modules'] ?? 0 }}</span></div>
-                        <div class="small text-muted">
-                            {{ $dossier['last_seen'] ? $dossier['last_seen']->format('Y-m-d H:i') : '—' }}
-                        </div>
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.journal_entries') }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--warning">
+                        <i class="icon-book"></i>
                     </div>
-                    <div class="la-kpi-icon">
+                </div>
+                <div class="la-kpi__value">{{ $totals['journals'] ?? 0 }}</div>
+                <div class="la-kpi__meta">
+                    {{ trans('lavero-admin-wafu::wafu.unique_ips') }}: {{ $totals['unique_ips'] ?? 0 }}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-6 col-xl-3">
+            <div class="la-kpi">
+                <div class="la-kpi__top">
+                    <span class="la-kpi__label">{{ trans('lavero-admin-wafu::wafu.unique_uris_vectors') }}</span>
+                    <div class="la-kpi-icon la-kpi-icon--primary">
                         <i class="icon-crosshairs"></i>
                     </div>
+                </div>
+                <div class="la-kpi__value">{{ $totals['unique_uris'] ?? 0 }} <span class="fs-6 text-muted fw-normal">/ {{ $totals['unique_modules'] ?? 0 }}</span></div>
+                <div class="la-kpi__meta">
+                    {{ $dossier['last_seen'] ? $dossier['last_seen']->format('Y-m-d H:i') : '—' }}
                 </div>
             </div>
         </div>
@@ -203,7 +195,7 @@
                                     <div>
                                         <span class="text-muted me-1">{{ trans('lavero-admin-wafu::wafu.method') }}:</span>
                                         @foreach($methods as $method => $cnt)
-                                            <span class="la-badge la-badge--secondary me-1">{{ $method }}: {{ $cnt }}</span>
+                                            <span class="la-badge la-badge--neutral me-1">{{ $method }}: {{ $cnt }}</span>
                                         @endforeach
                                     </div>
                                 @endif
@@ -211,7 +203,7 @@
                                     <div>
                                         <span class="text-muted me-1">{{ trans('lavero-admin-wafu::wafu.status_code') }}:</span>
                                         @foreach($statuses as $code => $cnt)
-                                            <span class="la-badge la-badge--{{ $code >= 400 ? 'danger' : 'secondary' }} me-1">{{ $code }}: {{ $cnt }}</span>
+                                            <span class="la-badge la-badge--{{ $code >= 400 ? 'danger' : 'neutral' }} me-1">{{ $code }}: {{ $cnt }}</span>
                                         @endforeach
                                     </div>
                                 @endif
@@ -227,7 +219,7 @@
                 <div class="card-header d-flex align-items-center justify-content-between">
                     <h6 class="mb-0 fw-semibold">{{ trans('lavero-admin-wafu::wafu.attacker_profile') }}</h6>
                     @if($subnet)
-                        <span class="la-badge la-badge--secondary">{{ trans('lavero-admin-wafu::wafu.subnet') }}: {{ $subnet }}</span>
+                        <span class="la-badge la-badge--neutral">{{ trans('lavero-admin-wafu::wafu.subnet') }}: {{ $subnet }}</span>
                     @endif
                 </div>
                 <div class="card-body d-flex flex-column gap-3">
@@ -267,7 +259,7 @@
                                     <div class="d-flex align-items-start justify-content-between gap-2 p-2 rounded wafu-subtle-box">
                                         <div class="small text-break font-monospace">{{ $ua['value'] }}</div>
                                         <div class="d-flex align-items-center gap-1 flex-shrink-0">
-                                            <span class="la-badge la-badge--{{ $cls['badge'] }}">{{ trans('lavero-admin-wafu::wafu.' . $cls['label_key']) }}</span>
+                                            <span class="la-badge la-badge--{{ $cls['badge'] === 'secondary' ? 'neutral' : $cls['badge'] }}">{{ trans('lavero-admin-wafu::wafu.' . $cls['label_key']) }}</span>
                                             <span class="la-tabular small text-muted">&times;{{ $ua['count'] }}</span>
                                         </div>
                                     </div>
@@ -402,7 +394,7 @@
                                                 @if($neighbor['is_blocked'])
                                                     <span class="la-badge la-badge--danger">{{ trans('lavero-admin-wafu::wafu.blocked') }}</span>
                                                 @else
-                                                    <span class="la-badge la-badge--secondary">{{ trans('lavero-admin-wafu::wafu.active') }}</span>
+                                                    <span class="la-badge la-badge--neutral">{{ trans('lavero-admin-wafu::wafu.active') }}</span>
                                                 @endif
                                             </td>
                                             <td class="text-end la-tabular">{{ $neighbor['events_count'] }}</td>
@@ -420,17 +412,15 @@
 
     {{-- Timeline Tabs: Events & Attacker Journal --}}
     <div class="card">
-        <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2 pb-0 border-bottom-0">
-            <div class="la-tabs" role="tablist">
-                <button type="button" class="la-tabs__item is-active" data-wafu-tab="events" role="tab">
-                    {{ trans('lavero-admin-wafu::wafu.events') }}
-                    <span class="la-badge la-badge--secondary ms-1">{{ $events->count() }}</span>
-                </button>
-                <button type="button" class="la-tabs__item" data-wafu-tab="journal" role="tab">
-                    {{ trans('lavero-admin-wafu::wafu.journal_title') }}
-                    <span class="la-badge la-badge--secondary ms-1">{{ $journals->count() }}</span>
-                </button>
-            </div>
+        <div class="la-tabs" role="tablist">
+            <button type="button" class="la-tab is-active" data-wafu-tab="events" role="tab">
+                {{ trans('lavero-admin-wafu::wafu.events') }}
+                <span class="la-badge la-badge--neutral">{{ $events->count() }}</span>
+            </button>
+            <button type="button" class="la-tab" data-wafu-tab="journal" role="tab">
+                {{ trans('lavero-admin-wafu::wafu.journal_title') }}
+                <span class="la-badge la-badge--neutral">{{ $journals->count() }}</span>
+            </button>
         </div>
 
         <div class="card-body p-0">
@@ -456,7 +446,7 @@
                                     <tr>
                                         <td class="ps-3 la-tabular small text-nowrap">{{ $event->created_at ? $event->created_at->format('Y-m-d H:i:s') : '' }}</td>
                                         <td><code class="la-code">{{ $event->ip }}</code></td>
-                                        <td><span class="la-badge la-badge--secondary">{{ $event->method }}</span></td>
+                                        <td><span class="la-badge la-badge--neutral">{{ $event->method }}</span></td>
                                         <td class="text-break small" title="{{ $event->uri }}">{{ \Illuminate\Support\Str::limit((string) $event->uri, 55) }}</td>
                                         <td><code class="la-code">{{ $event->module }}</code></td>
                                         <td class="small">{{ \Illuminate\Support\Str::limit((string) $event->reason, 50) }}</td>
@@ -495,9 +485,9 @@
                                     <tr>
                                         <td class="ps-3 la-tabular small text-nowrap">{{ $entry->created_at ? $entry->created_at->format('Y-m-d H:i:s') : '' }}</td>
                                         <td><code class="la-code">{{ $entry->ip }}</code></td>
-                                        <td><span class="la-badge la-badge--secondary">{{ $entry->method }}</span></td>
+                                        <td><span class="la-badge la-badge--neutral">{{ $entry->method }}</span></td>
                                         <td class="text-break small" title="{{ $entry->uri }}">{{ \Illuminate\Support\Str::limit((string) $entry->uri, 55) }}</td>
-                                        <td><span class="la-badge la-badge--{{ $entry->watch === 'trigger' ? 'warning' : 'secondary' }}">{{ $entry->watch }}</span></td>
+                                        <td><span class="la-badge la-badge--{{ $entry->watch === 'trigger' ? 'warning' : 'neutral' }}">{{ $entry->watch }}</span></td>
                                         <td><span class="la-badge la-badge--{{ $entry->decision === 'block' ? 'danger' : ($entry->decision === 'match' ? 'warning' : 'success') }}">{{ $entry->decision }}</span></td>
                                         <td class="text-end pe-3">
                                             <a href="{{ admin_url('wafu/journal/' . $entry->id) }}" class="btn btn-sm btn-outline-primary">

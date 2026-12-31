@@ -250,7 +250,7 @@ return [
     'first_seen'                => 'First Seen',
     'last_seen'                 => 'Last Seen',
     'risk_factors'              => 'Risk Factors',
-    'risk_factor_primary_vector' => 'Critical Attack Vector',
+    'risk_factor_primary_vector' => 'Primary Attack Vector',
     'risk_factor_multi_vector'  => 'Multi-vector Attack',
     'risk_factor_event_volume'  => 'High Event Volume',
     'risk_factor_scanner_ua'    => 'Scanner User-Agent',

@@ -250,7 +250,7 @@ return [
     'first_seen'                => 'Первая активность',
     'last_seen'                 => 'Последняя активность',
     'risk_factors'              => 'Факторы риска',
-    'risk_factor_primary_vector' => 'Критический вектор атаки',
+    'risk_factor_primary_vector' => 'Основной вектор атаки',
     'risk_factor_multi_vector'  => 'Мультивекторная атака',
     'risk_factor_event_volume'  => 'Высокий объём событий',
     'risk_factor_scanner_ua'    => 'User-Agent сканера',
