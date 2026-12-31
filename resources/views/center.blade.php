@@ -527,7 +527,7 @@
     </div>
 
     {{-- Rule Management --}}
-    <div class="card">
+    <div class="card wafu-rules-manager">
         <div class="card-header">
             <h6 class="mb-0 fw-semibold">
                 <i class="icon-sliders-h me-1"></i>{{ trans('lavero-admin-wafu::wafu.rules_manager_title') }}
@@ -538,56 +538,61 @@
             @foreach($rulesData as $ruleMod)
                 @php
                     $modKey = (string) $ruleMod['key'];
+                    $isEnabled = !empty($ruleMod['enabled']);
+                    $tileColor = in_array((string) $ruleMod['color'], ['primary', 'success', 'info', 'warning', 'danger'], true)
+                        ? (string) $ruleMod['color']
+                        : 'info';
                     $customPatterns = (array) ($ruleMod['custom_patterns'] ?? []);
                     $customPrefixes = (array) ($ruleMod['custom_prefixes'] ?? []);
                     $customUriPatterns = (array) ($ruleMod['custom_uri_patterns'] ?? []);
                     $builtinPatterns = (array) ($ruleMod['builtin_patterns'] ?? []);
                     $builtinPrefixes = (array) ($ruleMod['builtin_prefixes'] ?? []);
                     $remotePrefixes = (array) ($ruleMod['remote_prefixes'] ?? []);
-                    $hasCustom = !empty($customPatterns) || !empty($customPrefixes) || !empty($customUriPatterns);
+                    $patternList = $modKey === 'uri_rules' ? $customUriPatterns : $customPatterns;
+                    $customTotal = count($patternList) + count($customPrefixes);
+                    $builtinTotal = count($builtinPatterns) + count($builtinPrefixes);
+                    $allBuiltin = array_merge($builtinPrefixes, $builtinPatterns);
                 @endphp
-                <div class="p-3 rounded wafu-subtle-box" data-rule-module="{{ $modKey }}">
-                    <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">
-                        <div class="d-flex align-items-start gap-2">
-                            <span class="fs-5 text-{{ $ruleMod['color'] }}"><i class="{{ $ruleMod['icon'] }}"></i></span>
-                            <div>
-                                <div class="d-flex flex-wrap align-items-center gap-2">
-                                    <span class="fw-semibold">{{ $ruleMod['label'] }}</span>
-                                    <span class="la-badge la-badge--{{ $ruleMod['enabled'] ? 'success' : 'neutral' }}">
-                                        {{ trans('lavero-admin-wafu::wafu.' . ($ruleMod['enabled'] ? 'module_enabled' : 'module_disabled')) }}
-                                    </span>
-                                    @if($ruleMod['is_pattern'])
-                                        <span class="la-badge la-badge--neutral la-tabular">{{ trans('lavero-admin-wafu::wafu.builtin_rules') }}: {{ $ruleMod['builtin_count'] }}</span>
-                                        @if($ruleMod['remote_count'] > 0)
-                                            <span class="la-badge la-badge--info la-tabular">{{ trans('lavero-admin-wafu::wafu.remote_rules_loaded') }}: {{ $ruleMod['remote_count'] }}</span>
-                                        @endif
+                <div class="wafu-rule-card {{ $isEnabled ? '' : 'is-disabled' }}" data-rule-module="{{ $modKey }}">
+                    <div class="wafu-rule-head">
+                        <span class="la-kpi-icon la-kpi-icon--{{ $tileColor }}"><i class="{{ $ruleMod['icon'] }}"></i></span>
+                        <div class="wafu-rule-heading">
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <span class="fw-semibold wafu-rule-title">{{ $ruleMod['label'] }}</span>
+                                <span class="la-badge la-badge--{{ $isEnabled ? 'success' : 'neutral' }}">
+                                    {{ trans('lavero-admin-wafu::wafu.' . ($isEnabled ? 'module_enabled' : 'module_disabled')) }}
+                                </span>
+                                @if($ruleMod['is_pattern'])
+                                    <span class="la-badge la-badge--neutral la-tabular">{{ trans('lavero-admin-wafu::wafu.builtin_rules') }}: {{ $builtinTotal }}</span>
+                                    @if($ruleMod['remote_count'] > 0)
+                                        <span class="la-badge la-badge--info la-tabular">{{ trans('lavero-admin-wafu::wafu.remote_rules_loaded') }}: {{ $ruleMod['remote_count'] }}</span>
                                     @endif
-                                    @if($modKey === 'ip_blocklist' && isset($ruleMod['blocked_count']))
-                                        <span class="la-badge la-badge--neutral la-tabular">{{ trans('lavero-admin-wafu::wafu.blocked_ips_count', ['count' => $ruleMod['blocked_count']]) }}</span>
-                                    @endif
-                                </div>
-                                <div class="text-muted small mt-1">{{ $ruleMod['description'] }}</div>
+                                @endif
+                                @if($modKey === 'ip_blocklist' && isset($ruleMod['blocked_count']))
+                                    <span class="la-badge la-badge--neutral la-tabular">{{ trans('lavero-admin-wafu::wafu.blocked_ips_count', ['count' => $ruleMod['blocked_count']]) }}</span>
+                                @endif
                             </div>
+                            <div class="text-muted small mt-1">{{ $ruleMod['description'] }}</div>
                         </div>
-                        <form action="{{ route('wafu.center.module.config') }}" method="POST" class="d-inline">
+                        <form action="{{ route('wafu.center.module.config') }}" method="POST" class="wafu-rule-toggle-form">
                             @csrf
                             <input type="hidden" name="module" value="{{ $modKey }}">
                             <input type="hidden" name="intent" value="toggle">
-                            <input type="hidden" name="enabled" value="{{ $ruleMod['enabled'] ? '0' : '1' }}">
-                            <button type="submit" class="btn btn-sm {{ $ruleMod['enabled'] ? 'btn-outline-secondary' : 'btn-soft-success' }}">
-                                {{ trans('lavero-admin-wafu::wafu.' . ($ruleMod['enabled'] ? 'disable_module' : 'enable_module')) }}
+                            <input type="hidden" name="enabled" value="{{ $isEnabled ? '0' : '1' }}">
+                            <button type="submit" class="btn btn-sm {{ $isEnabled ? 'btn-outline-secondary' : 'btn-soft-success' }}">
+                                <i class="icon-power-off me-1"></i>{{ trans('lavero-admin-wafu::wafu.' . ($isEnabled ? 'disable_module' : 'enable_module')) }}
                             </button>
                         </form>
                     </div>
 
                     @if(!empty($ruleMod['has_action']))
-                        <form action="{{ route('wafu.center.module.config') }}" method="POST" class="row g-2 align-items-end mt-2 pt-2 border-top">
+                        <form action="{{ route('wafu.center.module.config') }}" method="POST" class="wafu-rule-controls">
                             @csrf
                             <input type="hidden" name="module" value="{{ $modKey }}">
                             <input type="hidden" name="intent" value="rules">
-                            <div class="col-sm-4 col-lg-3">
-                                <label class="form-label small text-muted mb-1">{{ trans('lavero-admin-wafu::wafu.module_action') }}</label>
-                                <select name="action" class="form-select form-select-sm">
+                            <div class="wafu-control">
+                                <label class="form-label" for="rule_action_{{ $modKey }}">{{ trans('lavero-admin-wafu::wafu.module_action') }}</label>
+                                <select name="action" id="rule_action_{{ $modKey }}" class="form-select form-select-sm">
                                     @foreach($actions as $actionKey)
                                         <option value="{{ $actionKey }}" {{ ($ruleMod['action'] ?? 'block') === $actionKey ? 'selected' : '' }}>
                                             {{ trans('lavero-admin-wafu::wafu.action_' . $actionKey) }}
@@ -596,47 +601,47 @@
                                 </select>
                             </div>
                             @if(!empty($ruleMod['has_targets']))
-                                <div class="col-sm-8 col-lg-6">
-                                    <label class="form-label small text-muted mb-1">{{ trans('lavero-admin-wafu::wafu.inspection_targets') }}</label>
-                                    <div class="d-flex flex-wrap gap-3">
+                                <div class="wafu-control wafu-control--grow">
+                                    <span class="form-label d-block">{{ trans('lavero-admin-wafu::wafu.inspection_targets') }}</span>
+                                    <div class="d-flex flex-wrap gap-1">
                                         @foreach($targets as $target)
-                                            <div class="form-check form-check-inline m-0">
-                                                <input class="form-check-input" type="checkbox" name="targets[]" value="{{ $target }}" id="rule_target_{{ $modKey }}_{{ $target }}" {{ in_array($target, (array) $ruleMod['targets'], true) ? 'checked' : '' }}>
-                                                <label class="form-check-label small" for="rule_target_{{ $modKey }}_{{ $target }}">{{ trans('lavero-admin-wafu::wafu.target_' . $target) }}</label>
-                                            </div>
+                                            <input class="btn-check" type="checkbox" name="targets[]" value="{{ $target }}" id="rule_target_{{ $modKey }}_{{ $target }}" autocomplete="off" {{ in_array($target, (array) $ruleMod['targets'], true) ? 'checked' : '' }}>
+                                            <label class="btn btn-sm btn-outline-secondary wafu-chip-check" for="rule_target_{{ $modKey }}_{{ $target }}">{{ trans('lavero-admin-wafu::wafu.target_' . $target) }}</label>
                                         @endforeach
                                     </div>
                                 </div>
                             @endif
-                            <div class="col-auto">
-                                <button type="submit" class="btn btn-sm btn-outline-primary">{{ trans('lavero-admin-wafu::wafu.save_rule') }}</button>
+                            <div class="wafu-control wafu-control--action">
+                                <button type="submit" class="btn btn-sm btn-outline-primary">
+                                    <i class="icon-check me-1"></i>{{ trans('lavero-admin-wafu::wafu.save_rule') }}
+                                </button>
                             </div>
                         </form>
                     @endif
 
                     @if(!empty($ruleMod['threshold']))
-                        <form action="{{ route('wafu.center.module.config') }}" method="POST" class="row g-2 align-items-end mt-2 pt-2 border-top">
+                        <form action="{{ route('wafu.center.module.config') }}" method="POST" class="wafu-rule-controls">
                             @csrf
                             <input type="hidden" name="module" value="{{ $modKey }}">
                             <input type="hidden" name="intent" value="thresholds">
-                            <div class="col-6 col-md-2">
-                                <label class="form-label small text-muted mb-1">{{ trans('lavero-admin-wafu::wafu.rule_limit') }}</label>
-                                <input type="number" min="1" name="limit" value="{{ $ruleMod['limit'] ?? 0 }}" class="form-control form-control-sm">
+                            <div class="wafu-control wafu-control--narrow">
+                                <label class="form-label" for="rule_limit_{{ $modKey }}">{{ trans('lavero-admin-wafu::wafu.rule_limit') }}</label>
+                                <input type="number" min="1" name="limit" id="rule_limit_{{ $modKey }}" value="{{ $ruleMod['limit'] ?? 0 }}" class="form-control form-control-sm">
                             </div>
-                            <div class="col-6 col-md-2">
-                                <label class="form-label small text-muted mb-1">{{ trans('lavero-admin-wafu::wafu.rule_interval') }}</label>
-                                <input type="number" min="1" name="interval" value="{{ $ruleMod['interval'] ?? 0 }}" class="form-control form-control-sm">
+                            <div class="wafu-control wafu-control--narrow">
+                                <label class="form-label" for="rule_interval_{{ $modKey }}">{{ trans('lavero-admin-wafu::wafu.rule_interval') }}</label>
+                                <input type="number" min="1" name="interval" id="rule_interval_{{ $modKey }}" value="{{ $ruleMod['interval'] ?? 0 }}" class="form-control form-control-sm">
                             </div>
-                            <div class="col-6 col-md-2">
-                                <label class="form-label small text-muted mb-1">{{ trans('lavero-admin-wafu::wafu.key_by') }}</label>
-                                <select name="key_by" class="form-select form-select-sm">
+                            <div class="wafu-control">
+                                <label class="form-label" for="rule_key_by_{{ $modKey }}">{{ trans('lavero-admin-wafu::wafu.key_by') }}</label>
+                                <select name="key_by" id="rule_key_by_{{ $modKey }}" class="form-select form-select-sm">
                                     <option value="ip" {{ ($ruleMod['key_by'] ?? 'ip') === 'ip' ? 'selected' : '' }}>{{ trans('lavero-admin-wafu::wafu.key_by_ip') }}</option>
                                     <option value="ip+uri" {{ ($ruleMod['key_by'] ?? '') === 'ip+uri' ? 'selected' : '' }}>{{ trans('lavero-admin-wafu::wafu.key_by_ip_uri') }}</option>
                                 </select>
                             </div>
-                            <div class="col-6 col-md-2">
-                                <label class="form-label small text-muted mb-1">{{ trans('lavero-admin-wafu::wafu.module_action') }}</label>
-                                <select name="action" class="form-select form-select-sm">
+                            <div class="wafu-control">
+                                <label class="form-label" for="rule_threshold_action_{{ $modKey }}">{{ trans('lavero-admin-wafu::wafu.module_action') }}</label>
+                                <select name="action" id="rule_threshold_action_{{ $modKey }}" class="form-select form-select-sm">
                                     @foreach($actions as $actionKey)
                                         <option value="{{ $actionKey }}" {{ ($ruleMod['action'] ?? 'challenge') === $actionKey ? 'selected' : '' }}>
                                             {{ trans('lavero-admin-wafu::wafu.action_' . $actionKey) }}
@@ -644,131 +649,178 @@
                                     @endforeach
                                 </select>
                             </div>
-                            <div class="col-auto">
-                                <button type="submit" class="btn btn-sm btn-outline-primary">{{ trans('lavero-admin-wafu::wafu.save_rule') }}</button>
+                            <div class="wafu-control wafu-control--action">
+                                <button type="submit" class="btn btn-sm btn-outline-primary">
+                                    <i class="icon-check me-1"></i>{{ trans('lavero-admin-wafu::wafu.save_rule') }}
+                                </button>
                             </div>
                         </form>
                     @endif
 
                     @if($modKey === 'method_allowlist')
-                        <div class="mt-2 pt-2 border-top small">
-                            <span class="text-muted me-2">{{ trans('lavero-admin-wafu::wafu.allowed_methods') }}:</span>
-                            @foreach((array) ($ruleMod['allow_methods'] ?? []) as $method)
-                                <span class="la-badge la-badge--neutral la-code me-1">{{ $method }}</span>
-                            @endforeach
+                        <div class="wafu-rule-section wafu-rule-section--inline">
+                            <span class="wafu-section-title">{{ trans('lavero-admin-wafu::wafu.allowed_methods') }}</span>
+                            <div class="d-flex flex-wrap gap-1">
+                                @foreach((array) ($ruleMod['allow_methods'] ?? []) as $method)
+                                    <span class="la-badge la-badge--neutral la-code">{{ $method }}</span>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endif
+
+                    @if($modKey === 'ip_blocklist')
+                        <div class="wafu-rule-section wafu-rule-section--inline">
+                            <span class="wafu-section-title">{{ trans('lavero-admin-wafu::wafu.blocked_ips_count', ['count' => $ruleMod['blocked_count'] ?? 0]) }}</span>
+                            <a href="{{ admin_url('wafu/blocks') }}" class="btn btn-sm btn-outline-secondary">
+                                <i class="icon-ban me-1"></i>{{ trans('lavero-admin-wafu::wafu.blocks') }}
+                            </a>
                         </div>
                     @endif
 
                     @if($ruleMod['is_pattern'])
-                        <div class="mt-3 pt-2 border-top">
-                            <div class="small fw-semibold mb-2">{{ trans('lavero-admin-wafu::wafu.custom_rules') }}</div>
+                        <div class="wafu-rule-section">
+                            <div class="wafu-section-head">
+                                <span class="wafu-section-title">{{ trans('lavero-admin-wafu::wafu.custom_rules') }}</span>
+                                <span class="la-badge la-badge--neutral la-tabular">{{ $customTotal }}</span>
+                            </div>
+
                             @if($ruleMod['is_uri'])
-                                <div class="mb-3">
-                                    <div class="small text-muted mb-1">{{ trans('lavero-admin-wafu::wafu.uri_prefixes') }}</div>
+                                <div class="wafu-rule-group">
+                                    <div class="wafu-section-label">{{ trans('lavero-admin-wafu::wafu.uri_prefixes') }}</div>
                                     @if(empty($customPrefixes))
-                                        <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.no_custom_rules') }}</div>
+                                        <div class="wafu-empty-line">{{ trans('lavero-admin-wafu::wafu.no_custom_rules') }}</div>
                                     @else
-                                        <div class="d-flex flex-column gap-1">
+                                        <div class="wafu-rule-list">
                                             @foreach($customPrefixes as $prefix)
-                                                <div class="d-flex flex-wrap align-items-center gap-2">
-                                                    <code class="la-code flex-grow-1 text-break">{{ $prefix }}</code>
-                                                    <form action="{{ route('wafu.center.rules.update') }}" method="POST" class="d-inline-flex align-items-center gap-1">
+                                                <div class="wafu-rule-item">
+                                                    <div class="wafu-rule-item-main">
+                                                        <code class="la-code wafu-rule-code">{{ $prefix }}</code>
+                                                        <div class="la-row-actions">
+                                                            <button type="button" class="la-row-btn la-row-btn--edit wafu-rule-edit-toggle" title="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}" aria-label="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}" aria-expanded="false">
+                                                                <i class="icon-pencil-alt"></i>
+                                                            </button>
+                                                            <form action="{{ route('wafu.center.rules.delete') }}" method="POST" class="d-inline wafu-confirm-form" data-confirm="{{ trans('lavero-admin-wafu::wafu.delete_rule_confirm') }}">
+                                                                @csrf
+                                                                <input type="hidden" name="module" value="uri_rules">
+                                                                <input type="hidden" name="kind" value="prefix">
+                                                                <input type="hidden" name="value" value="{{ $prefix }}">
+                                                                <button type="submit" class="la-row-btn la-row-btn--delete" title="{{ trans('lavero-admin-wafu::wafu.delete_rule') }}" aria-label="{{ trans('lavero-admin-wafu::wafu.delete_rule') }}">
+                                                                    <i class="icon-trash"></i>
+                                                                </button>
+                                                            </form>
+                                                        </div>
+                                                    </div>
+                                                    <form action="{{ route('wafu.center.rules.update') }}" method="POST" class="wafu-rule-edit d-none">
                                                         @csrf
                                                         <input type="hidden" name="module" value="uri_rules">
                                                         <input type="hidden" name="kind" value="prefix">
                                                         <input type="hidden" name="old" value="{{ $prefix }}">
-                                                        <input type="text" name="value" value="{{ $prefix }}" class="form-control form-control-sm font-monospace" style="max-width: 200px;" aria-label="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}">
-                                                        <button type="submit" class="btn btn-sm btn-outline-primary">{{ trans('lavero-admin-wafu::wafu.save_rule') }}</button>
-                                                    </form>
-                                                    <form action="{{ route('wafu.center.rules.delete') }}" method="POST" class="d-inline wafu-confirm-form" data-confirm="{{ trans('lavero-admin-wafu::wafu.delete_rule_confirm') }}">
-                                                        @csrf
-                                                        <input type="hidden" name="module" value="uri_rules">
-                                                        <input type="hidden" name="kind" value="prefix">
-                                                        <input type="hidden" name="value" value="{{ $prefix }}">
-                                                        <button type="submit" class="btn btn-sm btn-outline-danger">{{ trans('lavero-admin-wafu::wafu.delete_rule') }}</button>
+                                                        <div class="input-group input-group-sm">
+                                                            <input type="text" name="value" value="{{ $prefix }}" class="form-control font-monospace" aria-label="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}">
+                                                            <button type="submit" class="btn btn-outline-primary">{{ trans('lavero-admin-wafu::wafu.save_rule') }}</button>
+                                                            <button type="button" class="btn btn-outline-secondary wafu-rule-edit-cancel">{{ trans('lavero-admin-wafu::wafu.close') }}</button>
+                                                        </div>
                                                     </form>
                                                 </div>
                                             @endforeach
                                         </div>
                                     @endif
-                                    <form action="{{ route('wafu.center.rules.store') }}" method="POST" class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                                    <form action="{{ route('wafu.center.rules.store') }}" method="POST" class="wafu-add-rule">
                                         @csrf
                                         <input type="hidden" name="module" value="uri_rules">
                                         <input type="hidden" name="match_type" value="prefix">
-                                        <input type="text" name="value" class="form-control form-control-sm font-monospace" style="max-width: 260px;" placeholder="{{ trans('lavero-admin-wafu::wafu.add_prefix_placeholder') }}" required>
-                                        <button type="submit" class="btn btn-sm btn-outline-primary"><i class="icon-plus me-1"></i>{{ trans('lavero-admin-wafu::wafu.add_rule') }}</button>
+                                        <div class="input-group input-group-sm">
+                                            <input type="text" name="value" class="form-control font-monospace" placeholder="{{ trans('lavero-admin-wafu::wafu.add_prefix_placeholder') }}" aria-label="{{ trans('lavero-admin-wafu::wafu.uri_prefixes') }}" required>
+                                            <button type="submit" class="btn btn-outline-primary">
+                                                <i class="icon-plus me-1"></i>{{ trans('lavero-admin-wafu::wafu.add_rule') }}
+                                            </button>
+                                        </div>
                                     </form>
                                 </div>
                             @endif
 
-                            @php
-                                $patternList = $modKey === 'uri_rules' ? $customUriPatterns : $customPatterns;
-                            @endphp
-                            <div class="mb-2">
-                                <div class="small text-muted mb-1">{{ $modKey === 'uri_rules' ? trans('lavero-admin-wafu::wafu.custom_uri_patterns') : trans('lavero-admin-wafu::wafu.custom_patterns') }}</div>
+                            <div class="wafu-rule-group">
+                                <div class="wafu-section-label">{{ $modKey === 'uri_rules' ? trans('lavero-admin-wafu::wafu.custom_uri_patterns') : trans('lavero-admin-wafu::wafu.custom_patterns') }}</div>
                                 @if(empty($patternList))
-                                    <div class="text-muted small">{{ trans('lavero-admin-wafu::wafu.no_custom_rules') }}</div>
+                                    <div class="wafu-empty-line">{{ trans('lavero-admin-wafu::wafu.no_custom_rules') }}</div>
                                 @else
-                                    <div class="d-flex flex-column gap-1">
+                                    <div class="wafu-rule-list">
                                         @foreach($patternList as $pattern)
-                                            <div class="d-flex flex-wrap align-items-center gap-2">
-                                                <code class="la-code flex-grow-1 text-break">{{ $pattern }}</code>
-                                                <form action="{{ route('wafu.center.rules.update') }}" method="POST" class="d-inline-flex align-items-center gap-1">
+                                            <div class="wafu-rule-item">
+                                                <div class="wafu-rule-item-main">
+                                                    <code class="la-code wafu-rule-code">{{ $pattern }}</code>
+                                                    <div class="la-row-actions">
+                                                        <button type="button" class="la-row-btn la-row-btn--edit wafu-rule-edit-toggle" title="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}" aria-label="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}" aria-expanded="false">
+                                                            <i class="icon-pencil-alt"></i>
+                                                        </button>
+                                                        <form action="{{ route('wafu.center.rules.delete') }}" method="POST" class="d-inline wafu-confirm-form" data-confirm="{{ trans('lavero-admin-wafu::wafu.delete_rule_confirm') }}">
+                                                            @csrf
+                                                            <input type="hidden" name="module" value="{{ $modKey }}">
+                                                            <input type="hidden" name="kind" value="pattern">
+                                                            <input type="hidden" name="value" value="{{ $pattern }}">
+                                                            <button type="submit" class="la-row-btn la-row-btn--delete" title="{{ trans('lavero-admin-wafu::wafu.delete_rule') }}" aria-label="{{ trans('lavero-admin-wafu::wafu.delete_rule') }}">
+                                                                <i class="icon-trash"></i>
+                                                            </button>
+                                                        </form>
+                                                    </div>
+                                                </div>
+                                                <form action="{{ route('wafu.center.rules.update') }}" method="POST" class="wafu-rule-edit d-none">
                                                     @csrf
                                                     <input type="hidden" name="module" value="{{ $modKey }}">
                                                     <input type="hidden" name="kind" value="pattern">
                                                     <input type="hidden" name="old" value="{{ $pattern }}">
-                                                    <input type="text" name="value" value="{{ $pattern }}" class="form-control form-control-sm font-monospace" style="max-width: 200px;" aria-label="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}">
-                                                    <button type="submit" class="btn btn-sm btn-outline-primary">{{ trans('lavero-admin-wafu::wafu.save_rule') }}</button>
-                                                </form>
-                                                <form action="{{ route('wafu.center.rules.delete') }}" method="POST" class="d-inline wafu-confirm-form" data-confirm="{{ trans('lavero-admin-wafu::wafu.delete_rule_confirm') }}">
-                                                    @csrf
-                                                    <input type="hidden" name="module" value="{{ $modKey }}">
-                                                    <input type="hidden" name="kind" value="pattern">
-                                                    <input type="hidden" name="value" value="{{ $pattern }}">
-                                                    <button type="submit" class="btn btn-sm btn-outline-danger">{{ trans('lavero-admin-wafu::wafu.delete_rule') }}</button>
+                                                    <div class="input-group input-group-sm">
+                                                        <input type="text" name="value" value="{{ $pattern }}" class="form-control font-monospace" aria-label="{{ trans('lavero-admin-wafu::wafu.edit_rule') }}">
+                                                        <button type="submit" class="btn btn-outline-primary">{{ trans('lavero-admin-wafu::wafu.save_rule') }}</button>
+                                                        <button type="button" class="btn btn-outline-secondary wafu-rule-edit-cancel">{{ trans('lavero-admin-wafu::wafu.close') }}</button>
+                                                    </div>
                                                 </form>
                                             </div>
                                         @endforeach
                                     </div>
                                 @endif
-                                <form action="{{ route('wafu.center.rules.store') }}" method="POST" class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                                <form action="{{ route('wafu.center.rules.store') }}" method="POST" class="wafu-add-rule">
                                     @csrf
                                     <input type="hidden" name="module" value="{{ $modKey }}">
                                     <input type="hidden" name="match_type" value="regex">
-                                    <input type="text" name="value" class="form-control form-control-sm font-monospace" style="max-width: 260px;" placeholder="{{ trans('lavero-admin-wafu::wafu.add_pattern_placeholder') }}" required>
-                                    <button type="submit" class="btn btn-sm btn-outline-primary"><i class="icon-plus me-1"></i>{{ trans('lavero-admin-wafu::wafu.add_rule') }}</button>
+                                    <div class="input-group input-group-sm">
+                                        <input type="text" name="value" class="form-control font-monospace" placeholder="{{ trans('lavero-admin-wafu::wafu.add_pattern_placeholder') }}" aria-label="{{ $modKey === 'uri_rules' ? trans('lavero-admin-wafu::wafu.custom_uri_patterns') : trans('lavero-admin-wafu::wafu.custom_patterns') }}" required>
+                                        <button type="submit" class="btn btn-outline-primary">
+                                            <i class="icon-plus me-1"></i>{{ trans('lavero-admin-wafu::wafu.add_rule') }}
+                                        </button>
+                                    </div>
                                 </form>
                             </div>
 
-                            <div class="mt-2">
-                                <details>
-                                    <summary class="small text-muted">{{ trans('lavero-admin-wafu::wafu.builtin_rules') }} ({{ count($builtinPatterns) + count($builtinPrefixes) }})</summary>
-                                    <div class="d-flex flex-column gap-1 mt-2 small">
-                                        @php
-                                            $allBuiltin = array_merge($builtinPrefixes, $builtinPatterns);
-                                        @endphp
-                                        @if(empty($allBuiltin))
-                                            <span class="text-muted">{{ trans('lavero-admin-wafu::wafu.no_builtin_patterns') }}</span>
-                                        @else
-                                            @foreach(array_slice($allBuiltin, 0, 30) as $builtin)
-                                                <code class="la-code text-break">{{ $builtin }}</code>
-                                            @endforeach
-                                            @if(count($allBuiltin) > 30)
-                                                <span class="text-muted">{{ trans('lavero-admin-wafu::wafu.more_patterns', ['count' => count($allBuiltin) - 30]) }}</span>
+                            <details class="wafu-builtin">
+                                <summary>
+                                    <span class="d-inline-flex align-items-center gap-2">
+                                        <i class="icon-angle-right wafu-builtin-caret"></i>
+                                        {{ trans('lavero-admin-wafu::wafu.builtin_rules') }}
+                                    </span>
+                                    <span class="la-badge la-badge--neutral la-tabular">{{ $builtinTotal }}</span>
+                                </summary>
+                                <div class="wafu-builtin-body">
+                                    @if(empty($allBuiltin))
+                                        <span class="text-muted small">{{ trans('lavero-admin-wafu::wafu.no_builtin_patterns') }}</span>
+                                    @else
+                                        @foreach(array_slice($allBuiltin, 0, 30) as $builtin)
+                                            <code class="la-code wafu-builtin-code">{{ $builtin }}</code>
+                                        @endforeach
+                                        @if(count($allBuiltin) > 30)
+                                            <span class="la-badge la-badge--neutral la-tabular">{{ trans('lavero-admin-wafu::wafu.more_patterns', ['count' => count($allBuiltin) - 30]) }}</span>
+                                        @endif
+                                    @endif
+                                    @if($ruleMod['remote_count'] > 0)
+                                        <span class="la-badge la-badge--info la-tabular">
+                                            {{ trans('lavero-admin-wafu::wafu.remote_rules_loaded') }}: {{ $ruleMod['remote_count'] }}
+                                            @if(!empty($remotePrefixes))
+                                                &middot; {{ trans('lavero-admin-wafu::wafu.uri_prefixes') }}: {{ count($remotePrefixes) }}
                                             @endif
-                                        @endif
-                                    </div>
-                                </details>
-                                @if($ruleMod['remote_count'] > 0)
-                                    <div class="small text-muted mt-1">
-                                        {{ trans('lavero-admin-wafu::wafu.remote_rules_loaded') }}: {{ $ruleMod['remote_count'] }}
-                                        @if(!empty($remotePrefixes))
-                                            ({{ trans('lavero-admin-wafu::wafu.uri_prefixes') }}: {{ count($remotePrefixes) }})
-                                        @endif
-                                    </div>
-                                @endif
-                            </div>
+                                        </span>
+                                    @endif
+                                </div>
+                            </details>
                         </div>
                     @endif
                 </div>
@@ -928,9 +980,204 @@
 .wafu-center .wafu-example-btn {
     font-size: 0.75rem;
 }
+.wafu-center .wafu-rule-card {
+    background-color: var(--la-surface-subtle);
+    border: 1px solid var(--la-border);
+    border-radius: var(--la-radius-md);
+    padding: var(--la-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--la-space-3);
+}
+.wafu-center .wafu-rule-card.is-disabled .wafu-rule-title {
+    color: var(--la-text-secondary);
+}
+.wafu-center .wafu-rule-card.is-disabled .la-kpi-icon {
+    filter: grayscale(0.75);
+    opacity: 0.7;
+}
+.wafu-center .wafu-rule-head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--la-space-3);
+}
+.wafu-center .wafu-rule-heading {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.wafu-center .wafu-rule-toggle-form {
+    flex: 0 0 auto;
+}
+.wafu-center .wafu-rule-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--la-space-3);
+    padding-top: var(--la-space-3);
+    border-top: 1px solid var(--la-border);
+}
+.wafu-center .wafu-control {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 0 1 190px;
+    min-width: 140px;
+}
+.wafu-center .wafu-control--narrow {
+    flex: 0 1 130px;
+}
+.wafu-center .wafu-control--grow {
+    flex: 1 1 300px;
+}
+.wafu-center .wafu-control--action {
+    margin-left: auto;
+    flex: 0 0 auto;
+    min-width: 0;
+}
+.wafu-center .wafu-control .form-label {
+    margin-bottom: 0;
+    font-size: 0.75rem;
+    color: var(--la-text-secondary);
+}
+.wafu-center .wafu-chip-check {
+    --bs-btn-padding-y: 0.18rem;
+    --bs-btn-padding-x: 0.55rem;
+    --bs-btn-font-size: 0.75rem;
+}
+.wafu-center .btn-check:checked + .wafu-chip-check {
+    background: var(--la-primary);
+    border-color: var(--la-primary-active);
+    color: var(--la-primary-ink);
+}
+.wafu-center .btn-check:focus-visible + .wafu-chip-check {
+    box-shadow: 0 0 0 0.2rem var(--la-primary-soft-border);
+}
+.wafu-center .wafu-rule-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--la-space-2);
+    padding-top: var(--la-space-3);
+    border-top: 1px solid var(--la-border);
+}
+.wafu-center .wafu-rule-section--inline {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--la-space-3);
+}
+.wafu-center .wafu-section-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.wafu-center .wafu-section-title {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--la-text-secondary);
+}
+.wafu-center .wafu-section-label {
+    font-size: 0.8125rem;
+    color: var(--la-text-secondary);
+    margin-bottom: 4px;
+}
+.wafu-center .wafu-rule-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.wafu-center .wafu-rule-item {
+    background-color: var(--la-surface-elevated);
+    border: 1px solid var(--la-border);
+    border-radius: var(--la-radius-sm);
+    padding: 5px 6px 5px 10px;
+}
+.wafu-center .wafu-rule-item-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.wafu-center .wafu-rule-code {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    overflow-wrap: anywhere;
+}
+.wafu-center .wafu-rule-edit {
+    margin-top: 8px;
+}
+.wafu-center .wafu-add-rule {
+    max-width: 540px;
+}
+.wafu-center .wafu-empty-line {
+    font-size: 0.8125rem;
+    color: var(--la-text-secondary);
+    padding: 2px 0 6px;
+}
+.wafu-center .wafu-builtin {
+    margin-top: 2px;
+}
+.wafu-center .wafu-builtin summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+    font-size: 0.8125rem;
+    color: var(--la-text-secondary);
+}
+.wafu-center .wafu-builtin summary::-webkit-details-marker {
+    display: none;
+}
+.wafu-center .wafu-builtin summary:hover {
+    color: var(--la-text-strong);
+}
+.wafu-center .wafu-builtin-caret {
+    transition: transform 0.15s ease;
+}
+.wafu-center .wafu-builtin[open] .wafu-builtin-caret {
+    transform: rotate(90deg);
+}
+.wafu-center .wafu-builtin-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+.wafu-center .wafu-builtin-code {
+    font-size: 0.75rem;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
 @media (max-width: 767.98px) {
     .wafu-center .card-body {
         padding: var(--la-space-3);
+    }
+    .wafu-center .wafu-rule-card {
+        padding: var(--la-space-3);
+    }
+    .wafu-center .wafu-rule-head {
+        flex-wrap: wrap;
+    }
+    .wafu-center .wafu-rule-toggle-form {
+        margin-left: auto;
+    }
+    .wafu-center .wafu-control,
+    .wafu-center .wafu-control--narrow,
+    .wafu-center .wafu-control--grow {
+        flex: 1 1 100%;
+    }
+    .wafu-center .wafu-control--action {
+        margin-left: 0;
+    }
+    .wafu-center .wafu-add-rule {
+        max-width: none;
     }
 }
 </style>
@@ -1118,6 +1365,46 @@
                     var message = form.getAttribute('data-confirm');
                     if (message && !window.confirm(message)) {
                         event.preventDefault();
+                    }
+                });
+            });
+
+            root.querySelectorAll('.wafu-rule-edit-toggle').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var item = btn.closest('.wafu-rule-item');
+                    var editForm = item ? item.querySelector('.wafu-rule-edit') : null;
+                    if (!editForm) return;
+                    var willOpen = editForm.classList.contains('d-none');
+                    root.querySelectorAll('.wafu-rule-edit:not(.d-none)').forEach(function (openForm) {
+                        openForm.classList.add('d-none');
+                        var openItem = openForm.closest('.wafu-rule-item');
+                        var openToggle = openItem ? openItem.querySelector('.wafu-rule-edit-toggle') : null;
+                        if (openToggle) {
+                            openToggle.setAttribute('aria-expanded', 'false');
+                        }
+                    });
+                    if (willOpen) {
+                        editForm.classList.remove('d-none');
+                        btn.setAttribute('aria-expanded', 'true');
+                        var input = editForm.querySelector('input[name="value"]');
+                        if (input) {
+                            input.focus();
+                            input.select();
+                        }
+                    }
+                });
+            });
+
+            root.querySelectorAll('.wafu-rule-edit-cancel').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var editForm = btn.closest('.wafu-rule-edit');
+                    if (!editForm) return;
+                    editForm.classList.add('d-none');
+                    var item = editForm.closest('.wafu-rule-item');
+                    var toggle = item ? item.querySelector('.wafu-rule-edit-toggle') : null;
+                    if (toggle) {
+                        toggle.setAttribute('aria-expanded', 'false');
+                        toggle.focus();
                     }
                 });
             });
