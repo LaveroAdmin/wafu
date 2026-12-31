@@ -16,6 +16,7 @@ use Illuminate\Http\Request;
 use LaveroAdmin\Admin\Wafu\Audit\WafuEventAuditWriter;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use LaveroAdmin\Admin\Wafu\Jobs\LogWafuEventJob;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
@@ -59,8 +60,52 @@ class WafuService
         'pcre_depth_limit' => 1000,
     ];
 
+    /**
+     * Modules that accept custom raw PCRE patterns stored in WAF settings.
+     *
+     * @var array<int, string>
+     */
+    public const PATTERN_MODULES = [
+        'sql_injection',
+        'xss',
+        'rce',
+        'lfi',
+        'path_traversal',
+        'bad_bots',
+        'uri_rules',
+    ];
+
     protected static ?string $cachedKernelHash = null;
     protected static ?Kernel $cachedKernel = null;
+    protected static ?int $cachedKernelVersion = null;
+    protected static ?int $cachedKernelFallbackId = null;
+    protected static ?array $cachedRuntimeConfig = null;
+    protected static ?int $cachedRuntimeConfigVersion = null;
+
+    /**
+     * Per-process table existence lookup cache.
+     *
+     * @var array<string, bool>
+     */
+    protected static array $tableExistsCache = [];
+
+    /**
+     * Per-process memoized derived settings.
+     *
+     * @var array<string, mixed>
+     */
+    protected static array $memo = [];
+
+    protected static ?int $memoVersion = null;
+
+    /**
+     * Per-process parsed ruleset cache.
+     *
+     * @var array<string, mixed>|null
+     */
+    protected static ?array $loadedRuleset = null;
+
+    protected static ?string $loadedRulesetSignature = null;
     protected const INSPECTION_EXCLUDED_KEYS = [
         'password',
         'password_confirmation',
@@ -137,7 +182,30 @@ class WafuService
      */
     public static function getCustomUriDenyPrefixes(): array
     {
-        return static::parseLines((string) WafuSetting::get('uri_rules_deny_prefix', ''));
+        return static::memo('custom_uri_deny_prefixes', static function (): array {
+            return static::parseLines((string) WafuSetting::get('uri_rules_deny_prefix', ''));
+        });
+    }
+
+    /**
+     * Normalize a URI deny prefix to a leading-slash path.
+     *
+     * @param string $prefix Raw prefix.
+     *
+     * @return string Normalized prefix or empty string when invalid.
+     */
+    public static function normalizeUriPrefix(string $prefix): string
+    {
+        $prefix = trim($prefix);
+        if ($prefix === '' || preg_match('/[\x00-\x1F\x7F]/', $prefix) === 1) {
+            return '';
+        }
+
+        if (!str_starts_with($prefix, '/')) {
+            $prefix = '/' . $prefix;
+        }
+
+        return mb_substr($prefix, 0, 255);
     }
 
     /**
@@ -149,13 +217,9 @@ class WafuService
      */
     public static function addCustomUriDenyPrefix(string $prefix): bool
     {
-        $prefix = trim($prefix);
+        $prefix = static::normalizeUriPrefix($prefix);
         if ($prefix === '') {
             return false;
-        }
-
-        if (!str_starts_with($prefix, '/')) {
-            $prefix = '/' . $prefix;
         }
 
         $existing = static::getCustomUriDenyPrefixes();
@@ -171,6 +235,69 @@ class WafuService
     }
 
     /**
+     * Remove a custom URI deny prefix from WAF settings.
+     *
+     * @param string $prefix URI prefix to remove.
+     *
+     * @return bool
+     */
+    public static function removeCustomUriDenyPrefix(string $prefix): bool
+    {
+        $prefix = static::normalizeUriPrefix($prefix);
+        if ($prefix === '') {
+            return false;
+        }
+
+        $existing = static::getCustomUriDenyPrefixes();
+        $filtered = array_values(array_filter($existing, static fn ($item) => $item !== $prefix));
+        if (count($filtered) === count($existing)) {
+            return false;
+        }
+
+        WafuSetting::set('uri_rules_deny_prefix', implode("\n", $filtered));
+        static::forgetKernel();
+
+        return true;
+    }
+
+    /**
+     * Replace an existing custom URI deny prefix.
+     *
+     * @param string $oldPrefix Previous prefix.
+     * @param string $newPrefix New prefix.
+     *
+     * @return bool
+     */
+    public static function replaceCustomUriDenyPrefix(string $oldPrefix, string $newPrefix): bool
+    {
+        $old = static::normalizeUriPrefix($oldPrefix);
+        $new = static::normalizeUriPrefix($newPrefix);
+        if ($old === '' || $new === '') {
+            return false;
+        }
+
+        $existing = static::getCustomUriDenyPrefixes();
+        $index = array_search($old, $existing, true);
+        if ($index === false) {
+            return static::addCustomUriDenyPrefix($new);
+        }
+
+        if ($old === $new) {
+            return true;
+        }
+
+        $existing = array_values(array_filter($existing, static fn ($item) => $item !== $old));
+        if (!in_array($new, $existing, true)) {
+            $existing[] = $new;
+        }
+
+        WafuSetting::set('uri_rules_deny_prefix', implode("\n", $existing));
+        static::forgetKernel();
+
+        return true;
+    }
+
+    /**
      * Get custom PCRE patterns configured for a module.
      *
      * @param string $module WAF module identifier.
@@ -179,7 +306,40 @@ class WafuService
      */
     public static function getCustomModulePatterns(string $module): array
     {
-        return static::parseLines((string) WafuSetting::get("mod_{$module}_custom_patterns", ''));
+        $module = trim($module);
+
+        return static::memo('custom_module_patterns:' . $module, static function () use ($module): array {
+            return static::parseLines((string) WafuSetting::get("mod_{$module}_custom_patterns", ''));
+        });
+    }
+
+    /**
+     * Validate and normalize a custom raw PCRE pattern for module consumption.
+     *
+     * The core module registry only treats values starting with `/` or `#` as
+     * raw regexes; any other value is treated as a pattern set name.
+     *
+     * @param string $pattern Raw PCRE pattern.
+     *
+     * @return string Pattern or empty string when invalid.
+     */
+    public static function normalizeCustomPattern(string $pattern): string
+    {
+        $pattern = trim($pattern);
+        if ($pattern === '') {
+            return '';
+        }
+
+        $first = $pattern[0];
+        if ($first !== '/' && $first !== '#') {
+            return '';
+        }
+
+        if (@preg_match($pattern, '') === false) {
+            return '';
+        }
+
+        return $pattern;
     }
 
     /**
@@ -193,8 +353,8 @@ class WafuService
     public static function addCustomModulePattern(string $module, string $pattern): bool
     {
         $module = trim($module);
-        $pattern = trim($pattern);
-        if ($module === '' || $pattern === '' || @preg_match($pattern, '') === false) {
+        $pattern = static::normalizeCustomPattern($pattern);
+        if ($module === '' || $pattern === '' || !in_array($module, self::PATTERN_MODULES, true)) {
             return false;
         }
 
@@ -204,6 +364,73 @@ class WafuService
         }
 
         $existing[] = $pattern;
+        WafuSetting::set("mod_{$module}_custom_patterns", implode("\n", $existing));
+        static::forgetKernel();
+
+        return true;
+    }
+
+    /**
+     * Remove a custom PCRE pattern from a module's settings.
+     *
+     * @param string $module  WAF module identifier.
+     * @param string $pattern Raw pattern to remove.
+     *
+     * @return bool
+     */
+    public static function removeCustomModulePattern(string $module, string $pattern): bool
+    {
+        $module = trim($module);
+        $pattern = trim($pattern);
+        if ($module === '' || $pattern === '' || !in_array($module, self::PATTERN_MODULES, true)) {
+            return false;
+        }
+
+        $existing = static::getCustomModulePatterns($module);
+        $filtered = array_values(array_filter($existing, static fn ($item) => $item !== $pattern));
+        if (count($filtered) === count($existing)) {
+            return false;
+        }
+
+        WafuSetting::set("mod_{$module}_custom_patterns", implode("\n", $filtered));
+        static::forgetKernel();
+
+        return true;
+    }
+
+    /**
+     * Replace a custom PCRE pattern in a module's settings.
+     *
+     * @param string $module  WAF module identifier.
+     * @param string $old     Previous raw pattern.
+     * @param string $new     New raw pattern (must be valid).
+     *
+     * @return bool
+     */
+    public static function replaceCustomModulePattern(string $module, string $old, string $new): bool
+    {
+        $module = trim($module);
+        $normalized = static::normalizeCustomPattern($new);
+        if ($module === '' || $normalized === '' || !in_array($module, self::PATTERN_MODULES, true)) {
+            return false;
+        }
+
+        $existing = static::getCustomModulePatterns($module);
+        $oldTrimmed = trim($old);
+        $index = array_search($oldTrimmed, $existing, true);
+        if ($index === false) {
+            return static::addCustomModulePattern($module, $normalized);
+        }
+
+        if ($oldTrimmed === $normalized) {
+            return true;
+        }
+
+        $existing = array_values(array_filter($existing, static fn ($item) => $item !== $oldTrimmed));
+        if (!in_array($normalized, $existing, true)) {
+            $existing[] = $normalized;
+        }
+
         WafuSetting::set("mod_{$module}_custom_patterns", implode("\n", $existing));
         static::forgetKernel();
 
@@ -222,14 +449,18 @@ class WafuService
 
     public static function getTrustedProxies(): array
     {
-        $default = implode("\n", (array) config('wafu.trusted_proxies', []));
+        return static::memo('trusted_proxies', static function (): array {
+            $default = implode("\n", (array) config('wafu.trusted_proxies', []));
 
-        return static::parseList((string) WafuSetting::get('trusted_proxies', $default));
+            return static::parseList((string) WafuSetting::get('trusted_proxies', $default));
+        });
     }
 
     public static function getWhitelistedIps(): array
     {
-        return static::parseList((string) WafuSetting::get('whitelisted_ips', ''));
+        return static::memo('whitelisted_ips', static function (): array {
+            return static::parseList((string) WafuSetting::get('whitelisted_ips', ''));
+        });
     }
 
     public static function isIpWhitelisted(string $ip): bool
@@ -248,7 +479,9 @@ class WafuService
 
     public static function getExcludedRoutes(): array
     {
-        return static::parseList((string) WafuSetting::get('excluded_routes', ''));
+        return static::memo('excluded_routes', static function (): array {
+            return static::parseList((string) WafuSetting::get('excluded_routes', ''));
+        });
     }
 
     public static function addWhitelistedIp(string $ip): bool
@@ -341,6 +574,12 @@ class WafuService
 
     public static function buildRuntimeConfig(?array $baseConfig = null): array
     {
+        $useCache = $baseConfig === null;
+        $version = WafuSetting::version();
+        if ($useCache && static::$cachedRuntimeConfig !== null && static::$cachedRuntimeConfigVersion === $version) {
+            return static::$cachedRuntimeConfig;
+        }
+
         $config = $baseConfig ?? (array) config('wafu', []);
 
         $config['enabled'] = static::isEnabled();
@@ -416,17 +655,42 @@ class WafuService
                 $modules['uri_rules']['deny_prefix'] = array_values(array_unique(array_merge($existingPrefixes, $customPrefixes)));
             }
 
+            $patternSets = (array) ($config['patterns'] ?? []);
+            $denyRegex = [];
+            foreach ((array) ($modules['uri_rules']['deny_regex'] ?? []) as $item) {
+                if (!is_string($item) || $item === '') {
+                    continue;
+                }
+                $first = $item[0];
+                if ($first === '/' || $first === '#') {
+                    $denyRegex[] = $item;
+                    continue;
+                }
+                foreach ((array) ($patternSets[$item] ?? []) as $setPattern) {
+                    if (is_string($setPattern) && $setPattern !== '') {
+                        $denyRegex[] = $setPattern;
+                    }
+                }
+            }
+
             $customUriPatterns = static::getCustomModulePatterns('uri_rules');
             if (!empty($customUriPatterns)) {
-                $existingPatterns = (array) ($modules['uri_rules']['patterns'] ?? []);
-                $modules['uri_rules']['patterns'] = array_values(array_unique(array_merge($existingPatterns, $customUriPatterns)));
+                $denyRegex = array_merge($denyRegex, $customUriPatterns);
             }
+
+            $modules['uri_rules']['deny_regex'] = array_values(array_unique($denyRegex));
+            unset($modules['uri_rules']['patterns']);
         }
 
         $config['modules'] = $modules;
         $config['inspection'] = static::getInspectionConfig();
         $config['access_log'] = static::buildAccessLogConfig((array) ($config['access_log'] ?? []));
         $config['remote_rules'] = static::buildRemoteRulesConfig((array) ($config['remote_rules'] ?? []));
+
+        if ($useCache) {
+            static::$cachedRuntimeConfig = $config;
+            static::$cachedRuntimeConfigVersion = $version;
+        }
 
         return $config;
     }
@@ -647,6 +911,132 @@ class WafuService
     {
         static::$cachedKernel = null;
         static::$cachedKernelHash = null;
+        static::$cachedKernelVersion = null;
+        static::$cachedKernelFallbackId = null;
+        static::$cachedRuntimeConfig = null;
+        static::$cachedRuntimeConfigVersion = null;
+        static::$memo = [];
+        static::$memoVersion = WafuSetting::version();
+    }
+
+    /**
+     * Memoize a derived value for the current settings revision.
+     *
+     * @param string   $key     Memo key.
+     * @param callable $factory Value resolver.
+     *
+     * @return mixed
+     */
+    protected static function memo(string $key, callable $factory): mixed
+    {
+        $version = WafuSetting::version();
+        if (static::$memoVersion !== $version) {
+            static::$memoVersion = $version;
+            static::$memo = [];
+        }
+
+        if (!array_key_exists($key, static::$memo)) {
+            static::$memo[$key] = $factory();
+        }
+
+        return static::$memo[$key];
+    }
+
+    /**
+     * Check whether a WAFU table exists, caching the lookup per process.
+     *
+     * @param string $configKey    Config key under `admin.extensions.wafu`.
+     * @param string $defaultTable Default table name.
+     *
+     * @return bool
+     */
+    public static function tableExists(string $configKey, string $defaultTable): bool
+    {
+        $cacheKey = $configKey . '|' . $defaultTable;
+        if (array_key_exists($cacheKey, static::$tableExistsCache)) {
+            return static::$tableExistsCache[$cacheKey];
+        }
+
+        try {
+            $connection = config('admin.database.connection') ?: config('database.default');
+            $table = (string) config("admin.extensions.wafu.{$configKey}", $defaultTable);
+
+            return static::$tableExistsCache[$cacheKey] = Schema::connection($connection)->hasTable($table);
+        } catch (\Throwable) {
+            return static::$tableExistsCache[$cacheKey] = false;
+        }
+    }
+
+    /**
+     * Load the packaged WAFU base ruleset (ruleset.json), cached per process.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function loadRuleset(): ?array
+    {
+        $candidates = [];
+        if (function_exists('base_path')) {
+            $candidates[] = base_path('vendor/bespredel/wafu/ruleset.json');
+        }
+        $candidates[] = dirname(__DIR__, 5) . DIRECTORY_SEPARATOR . 'wafu' . DIRECTORY_SEPARATOR . 'ruleset.json';
+        $candidates[] = dirname(__DIR__, 5) . DIRECTORY_SEPARATOR . 'packages' . DIRECTORY_SEPARATOR . 'wafu' . DIRECTORY_SEPARATOR . 'ruleset.json';
+
+        foreach ($candidates as $path) {
+            if ($path === '' || !is_file($path)) {
+                continue;
+            }
+
+            $signature = $path . '|' . (int) @filemtime($path) . '|' . (int) @filesize($path);
+            if (static::$loadedRuleset !== null && static::$loadedRulesetSignature === $signature) {
+                return static::$loadedRuleset;
+            }
+
+            $content = @file_get_contents($path);
+            if (!is_string($content) || $content === '') {
+                continue;
+            }
+
+            $decoded = @json_decode($content, true);
+            if (is_array($decoded)) {
+                static::$loadedRuleset = $decoded;
+                static::$loadedRulesetSignature = $signature;
+
+                return $decoded;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Read the currently cached remote ruleset snapshot (verified cache payload).
+     *
+     * @return array{version: string, ttl: int, fetched_at: int, config: array<string, mixed>}|null
+     */
+    public static function remoteRulesSnapshot(): ?array
+    {
+        $remote = static::buildRemoteRulesConfig((array) config('wafu.remote_rules', []));
+        if (empty($remote['enabled'])) {
+            return null;
+        }
+
+        $cache = static::remoteRulesCache($remote);
+        $cached = $cache?->read();
+        if (!is_array($cached) || !is_string($cached['_ruleset_json'] ?? null)) {
+            return null;
+        }
+
+        $decoded = json_decode($cached['_ruleset_json'], true);
+        if (!is_array($decoded) || !is_array($decoded['config'] ?? null)) {
+            return null;
+        }
+
+        return [
+            'version'    => (string) ($decoded['version'] ?? ''),
+            'ttl'        => (int) ($decoded['ttl'] ?? 0),
+            'fetched_at' => (int) ($cached['_fetched_at'] ?? 0),
+            'config'     => $decoded['config'],
+        ];
     }
 
     /**
@@ -807,7 +1197,18 @@ class WafuService
             return $fallback;
         }
 
-        $baseConfig = $fallback !== null ? $fallback->getConfig() : (array) config('wafu', []);
+        $version = WafuSetting::version();
+        $fallbackId = $fallback !== null ? spl_object_id($fallback) : null;
+        if (
+            static::$cachedKernel !== null
+            && static::$cachedKernelVersion === $version
+            && static::$cachedKernelFallbackId === $fallbackId
+            && !static::isRemoteRulesEnabled()
+        ) {
+            return static::$cachedKernel;
+        }
+
+        $baseConfig = $fallback !== null ? $fallback->getConfig() : null;
         $runtimeConfig = static::buildRuntimeConfig($baseConfig);
         $hash = md5(json_encode([
             'enabled'                 => $runtimeConfig['enabled'],
@@ -822,12 +1223,17 @@ class WafuService
         ]));
 
         if (static::$cachedKernel !== null && static::$cachedKernelHash === $hash) {
+            static::$cachedKernelVersion = $version;
+            static::$cachedKernelFallbackId = $fallbackId;
+
             return static::$cachedKernel;
         }
 
         try {
             static::$cachedKernel = new Kernel($runtimeConfig);
             static::$cachedKernelHash = $hash;
+            static::$cachedKernelVersion = $version;
+            static::$cachedKernelFallbackId = $fallbackId;
         } catch (\Throwable) {
             return $fallback;
         }

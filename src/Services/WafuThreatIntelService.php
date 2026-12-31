@@ -3,7 +3,6 @@
 namespace LaveroAdmin\Admin\Wafu\Services;
 
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Schema;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
 use LaveroAdmin\Admin\Wafu\Models\WafuEvent;
 use LaveroAdmin\Admin\Wafu\Models\WafuJournal;
@@ -414,16 +413,15 @@ class WafuThreatIntelService
             ? WafuBlock::query()->where('is_blocked', true)->count()
             : 0;
 
-        $pendingSuggestionsCount = static::suggestionsTableExists()
-            ? WafuRuleSuggestion::query()->where('status', WafuRuleSuggestion::STATUS_PENDING)->count()
-            : 0;
-
-        $criticalPendingCount = static::suggestionsTableExists()
+        $pendingCounts = static::suggestionsTableExists()
             ? WafuRuleSuggestion::query()
                 ->where('status', WafuRuleSuggestion::STATUS_PENDING)
-                ->where('severity', 'critical')
-                ->count()
-            : 0;
+                ->selectRaw("COUNT(*) as total, SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) as critical_total")
+                ->first()
+            : null;
+
+        $pendingSuggestionsCount = $pendingCounts ? (int) ($pendingCounts->total ?? 0) : 0;
+        $criticalPendingCount = $pendingCounts ? (int) ($pendingCounts->critical_total ?? 0) : 0;
 
         $posture = static::calculatePostureScore($criticalPendingCount, count($predictiveAlerts));
 
@@ -989,14 +987,7 @@ class WafuThreatIntelService
      */
     protected static function eventsTableExists(): bool
     {
-        try {
-            $connection = config('admin.database.connection') ?: config('database.default');
-            $table = config('admin.extensions.wafu.events_table', 'wafu_events');
-
-            return Schema::connection($connection)->hasTable($table);
-        } catch (\Throwable) {
-            return false;
-        }
+        return WafuService::tableExists('events_table', 'wafu_events');
     }
 
     /**
@@ -1006,14 +997,7 @@ class WafuThreatIntelService
      */
     protected static function journalsTableExists(): bool
     {
-        try {
-            $connection = config('admin.database.connection') ?: config('database.default');
-            $table = config('admin.extensions.wafu.journals_table', 'wafu_journals');
-
-            return Schema::connection($connection)->hasTable($table);
-        } catch (\Throwable) {
-            return false;
-        }
+        return WafuService::tableExists('journals_table', 'wafu_journals');
     }
 
     /**
@@ -1023,14 +1007,7 @@ class WafuThreatIntelService
      */
     protected static function blocksTableExists(): bool
     {
-        try {
-            $connection = config('admin.database.connection') ?: config('database.default');
-            $table = config('admin.extensions.wafu.blocks_table', 'wafu_blocks');
-
-            return Schema::connection($connection)->hasTable($table);
-        } catch (\Throwable) {
-            return false;
-        }
+        return WafuService::tableExists('blocks_table', 'wafu_blocks');
     }
 
     /**
@@ -1040,13 +1017,6 @@ class WafuThreatIntelService
      */
     protected static function suggestionsTableExists(): bool
     {
-        try {
-            $connection = config('admin.database.connection') ?: config('database.default');
-            $table = config('admin.extensions.wafu.rule_suggestions_table', 'wafu_rule_suggestions');
-
-            return Schema::connection($connection)->hasTable($table);
-        } catch (\Throwable) {
-            return false;
-        }
+        return WafuService::tableExists('rule_suggestions_table', 'wafu_rule_suggestions');
     }
 }

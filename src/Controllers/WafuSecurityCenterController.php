@@ -6,7 +6,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
-use Illuminate\Support\Facades\Schema;
 use LaveroAdmin\Admin\Facades\Admin;
 use LaveroAdmin\Admin\Layout\Content;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
@@ -74,6 +73,13 @@ class WafuSecurityCenterController extends Controller
 
             $predictiveAutoBlock = WafuService::isPredictiveAutoBlockEnabled();
             $patternModules = WafuRuleSuggestionService::PATTERN_MODULES;
+            $builderModules = $this->buildBuilderModules($patternModules);
+            $rulesData = $this->buildRulesManagerData();
+            $remoteRules = $this->buildRemoteRulesInfo();
+            $moduleLabels = [];
+            foreach ($rulesData as $row) {
+                $moduleLabels[(string) $row['key']] = (string) $row['label'];
+            }
 
             $content->title(trans('lavero-admin-wafu::wafu.security_center'));
             $content->description(trans('lavero-admin-wafu::wafu.security_center_desc'));
@@ -86,7 +92,11 @@ class WafuSecurityCenterController extends Controller
                 'counts',
                 'suggestionsTableReady',
                 'predictiveAutoBlock',
-                'patternModules'
+                'patternModules',
+                'builderModules',
+                'rulesData',
+                'remoteRules',
+                'moduleLabels'
             ))->render();
 
             $content->body($html);
@@ -176,6 +186,102 @@ class WafuSecurityCenterController extends Controller
     }
 
     /**
+     * Change a suggestion status (pending, applied, dismissed) and optionally edit its rule value.
+     *
+     * @param Request $request Current HTTP request.
+     * @param mixed   $id      Suggestion identifier.
+     *
+     * @return RedirectResponse
+     */
+    public function updateSuggestionStatus(Request $request, mixed $id): RedirectResponse
+    {
+        $suggestion = WafuRuleSuggestion::findOrFail($id);
+        $target = (string) $request->input('status', '');
+        $override = $request->filled('rule_value') ? trim((string) $request->input('rule_value')) : null;
+
+        if (!in_array($target, [
+            WafuRuleSuggestion::STATUS_PENDING,
+            WafuRuleSuggestion::STATUS_APPLIED,
+            WafuRuleSuggestion::STATUS_DISMISSED,
+        ], true)) {
+            admin_toastr(trans('lavero-admin-wafu::wafu.sug_unsupported_type'), 'error');
+
+            return back();
+        }
+
+        if ($target === WafuRuleSuggestion::STATUS_APPLIED) {
+            $adminUser = Admin::user();
+            $adminId = $adminUser ? (int) $adminUser->getAuthIdentifier() : null;
+            $result = WafuRuleSuggestionService::apply($suggestion, $override, $adminId);
+            admin_toastr($result['message'], $result['ok'] ? 'success' : 'error');
+
+            return back();
+        }
+
+        if ($target === WafuRuleSuggestion::STATUS_PENDING) {
+            if ($suggestion->status === WafuRuleSuggestion::STATUS_APPLIED) {
+                $result = WafuRuleSuggestionService::revert($suggestion);
+                $suggestion->refresh();
+                if ($override !== null && $override !== '' && $override !== (string) $suggestion->rule_value) {
+                    $edited = WafuRuleSuggestionService::updateValue($suggestion, $override);
+                    if (!$edited['ok']) {
+                        admin_toastr($edited['message'], 'error');
+
+                        return back();
+                    }
+                }
+                admin_toastr($result['message'], 'success');
+
+                return back();
+            }
+
+            if ($override !== null && $override !== '' && $override !== (string) $suggestion->rule_value) {
+                $edited = WafuRuleSuggestionService::updateValue($suggestion, $override);
+                if (!$edited['ok']) {
+                    admin_toastr($edited['message'], 'error');
+
+                    return back();
+                }
+            }
+
+            WafuRuleSuggestionService::reset($suggestion);
+            admin_toastr(trans('lavero-admin-wafu::wafu.sug_reopened_msg'), 'success');
+
+            return back();
+        }
+
+        if ($override !== null && $override !== '' && $override !== (string) $suggestion->rule_value) {
+            $edited = WafuRuleSuggestionService::updateValue($suggestion, $override);
+            if (!$edited['ok']) {
+                admin_toastr($edited['message'], 'error');
+
+                return back();
+            }
+        }
+
+        WafuRuleSuggestionService::dismiss($suggestion);
+        admin_toastr(trans('lavero-admin-wafu::wafu.sug_dismissed_msg'), 'success');
+
+        return back();
+    }
+
+    /**
+     * Revert the live effect of an applied suggestion (when possible) and return it to pending.
+     *
+     * @param mixed $id Suggestion identifier.
+     *
+     * @return RedirectResponse
+     */
+    public function revertSuggestion(mixed $id): RedirectResponse
+    {
+        $suggestion = WafuRuleSuggestion::findOrFail($id);
+        $result = WafuRuleSuggestionService::revert($suggestion);
+        admin_toastr($result['message'], 'success');
+
+        return back();
+    }
+
+    /**
      * Preview how a proposed rule matches historical WAF events.
      *
      * @param Request $request Current HTTP request.
@@ -241,7 +347,12 @@ class WafuSecurityCenterController extends Controller
 
         $isUriPrefix = $module === 'uri_rules' && $matchType === 'prefix';
         if ($isUriPrefix) {
-            $ruleValue = str_starts_with($rawValue, '/') ? $rawValue : '/' . $rawValue;
+            $ruleValue = WafuService::normalizeUriPrefix($rawValue);
+            if ($ruleValue === '') {
+                admin_toastr(trans('lavero-admin-wafu::wafu.sug_empty_value'), 'error');
+
+                return back();
+            }
             WafuService::addCustomUriDenyPrefix($ruleValue);
             WafuSetting::set('mod_uri_rules', true);
             $type = WafuRuleSuggestion::TYPE_URI_DENY_PREFIX;
@@ -274,8 +385,8 @@ class WafuSecurityCenterController extends Controller
                     'severity'       => 'medium',
                     'confidence'     => 100,
                     'status'         => WafuRuleSuggestion::STATUS_APPLIED,
-                    'title'          => $title !== '' ? mb_substr($title, 0, 255) : "Custom {$module} rule",
-                    'rationale'      => 'Created via Security Center rule builder',
+                    'title'          => $title !== '' ? mb_substr($title, 0, 255) : trans('lavero-admin-wafu::wafu.custom_rule_default_title', ['module' => $this->moduleLabel($module)]),
+                    'rationale'      => trans('lavero-admin-wafu::wafu.rule_builder_rationale'),
                     'target_key'     => $targetKey,
                     'rule_value'     => $ruleValue,
                     'evidence_count' => 0,
@@ -300,7 +411,10 @@ class WafuSecurityCenterController extends Controller
     public function blockSubnet(Request $request): RedirectResponse
     {
         $subnet = trim((string) $request->input('subnet', ''));
-        $reason = trim((string) $request->input('reason', 'Subnet blocked from Security Center'));
+        $reason = trim((string) $request->input('reason', ''));
+        if ($reason === '') {
+            $reason = trans('lavero-admin-wafu::wafu.block_subnet_reason_default');
+        }
 
         if (!str_contains($subnet, '/') || !WafuThreatIntelService::isPublicCidr($subnet)) {
             admin_toastr(trans('lavero-admin-wafu::wafu.sug_invalid_cidr'), 'error');
@@ -315,19 +429,528 @@ class WafuSecurityCenterController extends Controller
     }
 
     /**
+     * Update a module's enabled state, action/targets, or threshold settings from the Security Center.
+     *
+     * @param Request $request Current HTTP request.
+     *
+     * @return RedirectResponse
+     */
+    public function saveModuleRuleConfig(Request $request): RedirectResponse
+    {
+        $module = trim((string) $request->input('module', ''));
+        $intent = (string) $request->input('intent', 'toggle');
+
+        if (!in_array($module, WafuService::TOGGLEABLE_MODULES, true)) {
+            admin_toastr(trans('lavero-admin-wafu::wafu.sug_unsupported_type'), 'error');
+
+            return back();
+        }
+
+        $validActions = ['block', 'challenge', 'log'];
+        $validTargets = ['query', 'body', 'cookies', 'uri', 'headers'];
+        $actionModules = ['sql_injection', 'xss', 'rce', 'lfi', 'path_traversal', 'bad_bots'];
+        $targetModules = ['sql_injection', 'xss', 'rce', 'lfi', 'path_traversal'];
+
+        if ($intent === 'toggle') {
+            $enabled = $request->boolean('enabled');
+            WafuSetting::set("mod_{$module}", $enabled);
+            WafuService::forgetKernel();
+
+            admin_toastr(
+                $enabled
+                    ? trans('lavero-admin-wafu::wafu.module_enabled_msg', ['module' => $this->moduleLabel($module)])
+                    : trans('lavero-admin-wafu::wafu.module_disabled_msg', ['module' => $this->moduleLabel($module)]),
+                'success'
+            );
+
+            return back();
+        }
+
+        if ($intent === 'rules') {
+            if (in_array($module, $actionModules, true)) {
+                $action = (string) $request->input('action', 'block');
+                WafuSetting::set("mod_{$module}_action", in_array($action, $validActions, true) ? $action : 'block');
+
+                if (in_array($module, $targetModules, true)) {
+                    $targets = array_values(array_intersect((array) $request->input('targets', []), $validTargets));
+                    WafuSetting::set("mod_{$module}_targets", $targets);
+                }
+            }
+        } elseif ($intent === 'thresholds') {
+            $keyBy = (string) $request->input('key_by', 'ip');
+            $action = (string) $request->input('action', 'challenge');
+            $keyBy = in_array($keyBy, ['ip', 'ip+uri'], true) ? $keyBy : 'ip';
+            $action = in_array($action, $validActions, true) ? $action : 'challenge';
+
+            if ($module === 'rate_limit') {
+                WafuSetting::set('rate_limit_limit', max(1, (int) $request->input('limit', 120)));
+                WafuSetting::set('rate_limit_interval', max(1, (int) $request->input('interval', 60)));
+                WafuSetting::set('rate_limit_key_by', $keyBy);
+                WafuSetting::set('rate_limit_action', $action);
+            } elseif ($module === 'not_found_abuse') {
+                WafuSetting::set('not_found_threshold', max(1, (int) $request->input('limit', 20)));
+                WafuSetting::set('not_found_interval', max(1, (int) $request->input('interval', 300)));
+                WafuSetting::set('not_found_key_by', $keyBy);
+                WafuSetting::set('not_found_action', $action);
+            }
+        }
+
+        WafuService::forgetKernel();
+        admin_toastr(trans('lavero-admin-wafu::wafu.saved_successfully'), 'success');
+
+        return back();
+    }
+
+    /**
+     * Edit an existing custom module pattern or URI deny prefix.
+     *
+     * @param Request $request Current HTTP request.
+     *
+     * @return RedirectResponse
+     */
+    public function updateCustomRule(Request $request): RedirectResponse
+    {
+        $module = trim((string) $request->input('module', ''));
+        $kind = (string) $request->input('kind', 'pattern') === 'prefix' ? 'prefix' : 'pattern';
+        $old = trim((string) $request->input('old', ''));
+        $value = trim((string) $request->input('value', ''));
+
+        if ($kind === 'prefix') {
+            if ($module !== 'uri_rules') {
+                admin_toastr(trans('lavero-admin-wafu::wafu.sug_unsupported_type'), 'error');
+
+                return back();
+            }
+
+            $oldNormalized = WafuService::normalizeUriPrefix($old);
+            $newNormalized = WafuService::normalizeUriPrefix($value);
+            if ($oldNormalized === '' || $newNormalized === '') {
+                admin_toastr(trans('lavero-admin-wafu::wafu.sug_empty_value'), 'error');
+
+                return back();
+            }
+
+            WafuService::replaceCustomUriDenyPrefix($oldNormalized, $newNormalized);
+            WafuSetting::set('mod_uri_rules', true);
+            WafuService::forgetKernel();
+            $this->syncSuggestionValue(WafuRuleSuggestion::TYPE_URI_DENY_PREFIX, null, $oldNormalized, $newNormalized);
+
+            admin_toastr(trans('lavero-admin-wafu::wafu.rule_updated_msg', ['rule' => $newNormalized]), 'success');
+
+            return back();
+        }
+
+        if (!in_array($module, WafuRuleSuggestionService::PATTERN_MODULES, true)) {
+            admin_toastr(trans('lavero-admin-wafu::wafu.sug_unsupported_type'), 'error');
+
+            return back();
+        }
+
+        $normalized = WafuService::normalizeCustomPattern($value);
+        if ($old === '' || $normalized === '') {
+            admin_toastr(trans('lavero-admin-wafu::wafu.sug_invalid_regex'), 'error');
+
+            return back();
+        }
+
+        WafuService::replaceCustomModulePattern($module, $old, $normalized);
+        WafuSetting::set("mod_{$module}", true);
+        WafuService::forgetKernel();
+
+        $type = $module === 'bad_bots'
+            ? WafuRuleSuggestion::TYPE_BAD_BOT_UA
+            : WafuRuleSuggestion::TYPE_CUSTOM_PATTERN;
+        $this->syncSuggestionValue($type, $module, $old, $normalized);
+
+        admin_toastr(trans('lavero-admin-wafu::wafu.rule_updated_msg', ['rule' => $normalized]), 'success');
+
+        return back();
+    }
+
+    /**
+     * Delete a custom module pattern or URI deny prefix.
+     *
+     * @param Request $request Current HTTP request.
+     *
+     * @return RedirectResponse
+     */
+    public function deleteCustomRule(Request $request): RedirectResponse
+    {
+        $module = trim((string) $request->input('module', ''));
+        $kind = (string) $request->input('kind', 'pattern') === 'prefix' ? 'prefix' : 'pattern';
+        $value = trim((string) $request->input('value', ''));
+        $removed = false;
+
+        if ($kind === 'prefix') {
+            if ($module !== 'uri_rules') {
+                admin_toastr(trans('lavero-admin-wafu::wafu.sug_unsupported_type'), 'error');
+
+                return back();
+            }
+
+            $normalized = WafuService::normalizeUriPrefix($value);
+            $removed = $normalized !== '' && WafuService::removeCustomUriDenyPrefix($normalized);
+            if ($removed) {
+                WafuService::forgetKernel();
+                $this->syncSuggestionValue(WafuRuleSuggestion::TYPE_URI_DENY_PREFIX, null, $normalized, null);
+            }
+        } elseif (in_array($module, WafuRuleSuggestionService::PATTERN_MODULES, true)) {
+            $removed = WafuService::removeCustomModulePattern($module, $value);
+            if ($removed) {
+                WafuService::forgetKernel();
+                $type = $module === 'bad_bots'
+                    ? WafuRuleSuggestion::TYPE_BAD_BOT_UA
+                    : WafuRuleSuggestion::TYPE_CUSTOM_PATTERN;
+                $this->syncSuggestionValue($type, $module, $value, null);
+            }
+        }
+
+        admin_toastr(
+            $removed
+                ? trans('lavero-admin-wafu::wafu.rule_deleted_msg', ['rule' => $value])
+                : trans('lavero-admin-wafu::wafu.rule_not_found_msg'),
+            $removed ? 'success' : 'error'
+        );
+
+        return back();
+    }
+
+    /**
+     * Refresh the signed remote ruleset directly from the Security Center.
+     *
+     * @param Request $request Current HTTP request.
+     *
+     * @return RedirectResponse
+     */
+    public function refreshRemoteRules(Request $request): RedirectResponse
+    {
+        $result = WafuService::refreshRemoteRules();
+        admin_toastr(
+            trans('lavero-admin-wafu::wafu.' . $result['code']),
+            $result['ok'] ? 'success' : 'error'
+        );
+
+        return back();
+    }
+
+    /**
+     * Keep persisted suggestion values in sync when a custom rule is edited or deleted.
+     *
+     * @param string      $type    Suggestion type constant.
+     * @param string|null $module  Module filter.
+     * @param string      $oldValue Previous rule value.
+     * @param string|null $newValue New rule value or null when the rule was deleted.
+     *
+     * @return void
+     */
+    protected function syncSuggestionValue(string $type, ?string $module, string $oldValue, ?string $newValue): void
+    {
+        if (!$this->suggestionsTableReady()) {
+            return;
+        }
+
+        try {
+            $query = WafuRuleSuggestion::query()
+                ->where('type', $type)
+                ->where('rule_value', $oldValue);
+            if ($module !== null) {
+                $query->where('module', $module);
+            }
+
+            foreach ($query->get() as $suggestion) {
+                if ($newValue === null) {
+                    if ($suggestion->status === WafuRuleSuggestion::STATUS_APPLIED) {
+                        $suggestion->update([
+                            'status'       => WafuRuleSuggestion::STATUS_PENDING,
+                            'applied_at'   => null,
+                            'applied_by'   => null,
+                            'dismissed_at' => null,
+                        ]);
+                    }
+                    continue;
+                }
+
+                $fingerprint = WafuRuleSuggestion::makeFingerprint(
+                    $suggestion->type,
+                    $suggestion->module,
+                    $newValue
+                );
+                $collision = WafuRuleSuggestion::query()
+                    ->where('fingerprint', $fingerprint)
+                    ->where($suggestion->getKeyName(), '!=', $suggestion->getKey())
+                    ->exists();
+
+                $data = ['rule_value' => $newValue];
+                if (!$collision) {
+                    $data['fingerprint'] = $fingerprint;
+                }
+                $suggestion->update($data);
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    /**
+     * Build localized module metadata for the Visual Rule Builder.
+     *
+     * @param array<int, string> $patternModules Modules that accept custom patterns.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    protected function buildBuilderModules(array $patternModules): array
+    {
+        $meta = [
+            'sql_injection'  => ['lang' => 'mod_sqli', 'examples' => ["' OR '1'='1", 'UNION SELECT username,password FROM users', 'SLEEP(5)']],
+            'xss'            => ['lang' => 'mod_xss', 'examples' => ['<script>alert(1)</script>', 'javascript:alert(1)', '<img src=x onerror=alert(1)>']],
+            'rce'            => ['lang' => 'mod_rce', 'examples' => ['; cat /etc/passwd', '| bash -i', '$(whoami)']],
+            'lfi'            => ['lang' => 'mod_lfi', 'examples' => ['/etc/passwd', 'php://filter/convert.base64-encode', 'expect://id']],
+            'path_traversal' => ['lang' => 'mod_traversal', 'examples' => ['../../etc/passwd', '%2e%2e%2f', '..\\..\\win.ini']],
+            'bad_bots'       => ['lang' => 'mod_bad_bots', 'examples' => ['sqlmap', 'Nikto', 'python-requests']],
+            'uri_rules'      => ['lang' => 'mod_uri_rules', 'examples' => ['/.env', '/wp-login.php', '/vendor/autoload.php']],
+        ];
+
+        $out = [];
+        foreach ($patternModules as $mod) {
+            $config = $meta[$mod] ?? ['lang' => 'module_label_' . $mod, 'examples' => []];
+            $out[$mod] = [
+                'key'         => $mod,
+                'label'       => trans('lavero-admin-wafu::wafu.' . $config['lang']),
+                'description' => trans('lavero-admin-wafu::wafu.' . $config['lang'] . '_desc'),
+                'examples'    => $config['examples'],
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Build editable rule settings for all WAF modules shown in the Security Center rule manager.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function buildRulesManagerData(): array
+    {
+        $ruleset = WafuService::loadRuleset();
+        $basePatterns = is_array($ruleset['config']['patterns'] ?? null) ? $ruleset['config']['patterns'] : [];
+        $baseModules = is_array($ruleset['config']['modules'] ?? null) ? $ruleset['config']['modules'] : [];
+        $remoteSnapshot = WafuService::remoteRulesSnapshot();
+        $remoteConfig = is_array($remoteSnapshot['config'] ?? null) ? $remoteSnapshot['config'] : [];
+        $remotePatterns = is_array($remoteConfig['patterns'] ?? null) ? $remoteConfig['patterns'] : [];
+        $remoteModules = is_array($remoteConfig['modules'] ?? null) ? $remoteConfig['modules'] : [];
+
+        $uriBasePrefixes = array_values(array_unique(array_merge(
+            (array) config('wafu.modules.uri_rules.deny_prefix', []),
+            (array) ($baseModules['uri_rules']['deny_prefix'] ?? [])
+        )));
+
+        $uriBaseRegex = [];
+        $uriDenyEntries = array_merge(
+            (array) config('wafu.modules.uri_rules.deny_regex', []),
+            (array) ($baseModules['uri_rules']['deny_regex'] ?? [])
+        );
+        foreach ($uriDenyEntries as $entry) {
+            if (!is_string($entry) || $entry === '') {
+                continue;
+            }
+            if ($entry[0] === '/' || $entry[0] === '#') {
+                $uriBaseRegex[] = $entry;
+                continue;
+            }
+            foreach ((array) ($basePatterns[$entry] ?? []) as $pattern) {
+                if (is_string($pattern) && $pattern !== '') {
+                    $uriBaseRegex[] = $pattern;
+                }
+            }
+        }
+        $uriBaseRegex = array_values(array_unique($uriBaseRegex));
+
+        $definitions = [
+            'sql_injection' => ['lang' => 'mod_sqli', 'icon' => 'icon-database', 'color' => 'danger', 'pattern_set' => 'sql_keywords', 'has_action' => true, 'has_targets' => true],
+            'xss' => ['lang' => 'mod_xss', 'icon' => 'icon-code', 'color' => 'warning', 'pattern_set' => 'xss_basic', 'has_action' => true, 'has_targets' => true],
+            'rce' => ['lang' => 'mod_rce', 'icon' => 'icon-terminal', 'color' => 'danger', 'pattern_set' => 'rce_signatures', 'has_action' => true, 'has_targets' => true],
+            'lfi' => ['lang' => 'mod_lfi', 'icon' => 'icon-file-alt', 'color' => 'warning', 'pattern_set' => 'lfi_files', 'has_action' => true, 'has_targets' => true],
+            'path_traversal' => ['lang' => 'mod_traversal', 'icon' => 'icon-folder-open', 'color' => 'warning', 'pattern_set' => 'path_traversal', 'has_action' => true, 'has_targets' => true],
+            'bad_bots' => ['lang' => 'mod_bad_bots', 'icon' => 'icon-robot', 'color' => 'info', 'pattern_set' => 'bad_bots_ua', 'has_action' => true, 'has_targets' => false],
+            'uri_rules' => ['lang' => 'mod_uri_rules', 'icon' => 'icon-link', 'color' => 'secondary', 'pattern_set' => 'uri_deny', 'has_action' => false, 'has_targets' => false, 'is_uri' => true],
+            'rate_limit' => ['lang' => 'mod_rate_limit', 'icon' => 'icon-tachometer-alt', 'color' => 'primary', 'threshold' => 'rate_limit'],
+            'not_found_abuse' => ['lang' => 'mod_not_found_abuse', 'icon' => 'icon-search', 'color' => 'secondary', 'threshold' => 'not_found'],
+            'ip_blocklist' => ['lang' => 'mod_ip_blocklist', 'icon' => 'icon-ban', 'color' => 'dark'],
+            'method_allowlist' => ['lang' => 'mod_method_allowlist', 'icon' => 'icon-exchange-alt', 'color' => 'primary'],
+        ];
+
+        $moduleDefaults = [
+            'sql_injection'  => ['action' => 'block', 'targets' => ['query', 'body', 'cookies']],
+            'xss'            => ['action' => 'block', 'targets' => ['query', 'body', 'cookies']],
+            'rce'            => ['action' => 'block', 'targets' => ['query', 'body', 'cookies', 'uri']],
+            'lfi'            => ['action' => 'block', 'targets' => ['query', 'body', 'cookies', 'uri']],
+            'path_traversal' => ['action' => 'block', 'targets' => ['uri', 'query', 'body', 'cookies']],
+            'bad_bots'       => ['action' => 'challenge', 'targets' => []],
+        ];
+
+        $out = [];
+        foreach ($definitions as $key => $def) {
+            $isPattern = in_array($key, WafuRuleSuggestionService::PATTERN_MODULES, true);
+            $isUri = !empty($def['is_uri']);
+            $action = null;
+            $targets = [];
+
+            if (!empty($def['has_action'])) {
+                $defaults = $moduleDefaults[$key] ?? ['action' => 'block', 'targets' => []];
+                $action = (string) WafuSetting::get(
+                    "mod_{$key}_action",
+                    config("wafu.modules.{$key}.on_match", $defaults['action'])
+                );
+                if (!empty($def['has_targets'])) {
+                    $targets = (array) WafuSetting::get(
+                        "mod_{$key}_targets",
+                        config("wafu.modules.{$key}.targets", $defaults['targets'])
+                    );
+                }
+            }
+
+            $builtinPatterns = [];
+            if (!empty($def['pattern_set'])) {
+                $builtinPatterns = $isUri ? $uriBaseRegex : (array) ($basePatterns[$def['pattern_set']] ?? []);
+            }
+
+            $remotePatternCount = 0;
+            if (!empty($def['pattern_set'])) {
+                if ($isUri) {
+                    foreach ((array) ($remoteModules['uri_rules']['deny_regex'] ?? []) as $entry) {
+                        if (is_string($entry) && ($entry[0] === '/' || $entry[0] === '#')) {
+                            $remotePatternCount++;
+                        } elseif (is_string($entry) && isset($remotePatterns[$entry]) && is_array($remotePatterns[$entry])) {
+                            $remotePatternCount += count($remotePatterns[$entry]);
+                        }
+                    }
+                } else {
+                    $remotePatternCount = count((array) ($remotePatterns[$def['pattern_set']] ?? []));
+                }
+            }
+
+            $row = [
+                'key'                  => $key,
+                'label'                => trans('lavero-admin-wafu::wafu.' . $def['lang']),
+                'description'          => trans('lavero-admin-wafu::wafu.' . $def['lang'] . '_desc'),
+                'icon'                 => $def['icon'] ?? 'icon-shield-alt',
+                'color'                => $def['color'] ?? 'secondary',
+                'enabled'              => WafuService::isModuleEnabled($key),
+                'is_pattern'           => $isPattern,
+                'is_uri'               => $isUri,
+                'has_action'           => !empty($def['has_action']),
+                'has_targets'          => !empty($def['has_targets']),
+                'action'               => $action,
+                'targets'              => $targets,
+                'builtin_patterns'     => $builtinPatterns,
+                'builtin_count'        => count($builtinPatterns),
+                'remote_count'         => $remotePatternCount,
+                'remote_configured'    => isset($remoteModules[$key]),
+                'custom_patterns'      => $isPattern && !$isUri ? WafuService::getCustomModulePatterns($key) : [],
+                'custom_prefixes'      => $isUri ? WafuService::getCustomUriDenyPrefixes() : [],
+                'custom_uri_patterns'  => $isUri ? WafuService::getCustomModulePatterns('uri_rules') : [],
+                'builtin_prefixes'     => $isUri ? $uriBasePrefixes : [],
+                'remote_prefixes'      => $isUri ? (array) ($remoteModules['uri_rules']['deny_prefix'] ?? []) : [],
+            ];
+
+            if (($def['threshold'] ?? null) === 'rate_limit') {
+                $row['threshold'] = 'rate_limit';
+                $row['limit'] = (int) WafuSetting::get('rate_limit_limit', config('wafu.modules.rate_limit.limit', 120));
+                $row['interval'] = (int) WafuSetting::get('rate_limit_interval', config('wafu.modules.rate_limit.interval', 60));
+                $row['key_by'] = (string) WafuSetting::get('rate_limit_key_by', config('wafu.modules.rate_limit.key_by', 'ip'));
+                $row['action'] = (string) WafuSetting::get('rate_limit_action', config('wafu.modules.rate_limit.on_exceed', 'challenge'));
+            } elseif (($def['threshold'] ?? null) === 'not_found') {
+                $row['threshold'] = 'not_found';
+                $row['limit'] = (int) WafuSetting::get('not_found_threshold', config('wafu.modules.not_found_abuse.threshold', 20));
+                $row['interval'] = (int) WafuSetting::get('not_found_interval', config('wafu.modules.not_found_abuse.interval', 300));
+                $row['key_by'] = (string) WafuSetting::get('not_found_key_by', config('wafu.modules.not_found_abuse.key_by', 'ip'));
+                $row['action'] = (string) WafuSetting::get('not_found_action', config('wafu.modules.not_found_abuse.on_exceed', 'block'));
+            } elseif ($key === 'method_allowlist') {
+                $row['allow_methods'] = (array) config('wafu.modules.method_allowlist.allow', ['GET', 'POST', 'HEAD']);
+            } elseif ($key === 'ip_blocklist') {
+                $row['blocked_count'] = WafuService::tableExists('blocks_table', 'wafu_blocks')
+                    ? (int) WafuBlock::query()->where('is_blocked', true)->count()
+                    : 0;
+            }
+
+            $out[] = $row;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Build cached remote ruleset metadata for display in the Security Center.
+     *
+     * @return array<string, mixed>
+     */
+    protected function buildRemoteRulesInfo(): array
+    {
+        $snapshot = WafuService::remoteRulesSnapshot();
+        $status = WafuService::remoteRulesStatus();
+        $config = is_array($snapshot['config'] ?? null) ? $snapshot['config'] : [];
+        $patterns = is_array($config['patterns'] ?? null) ? $config['patterns'] : [];
+        $modules = is_array($config['modules'] ?? null) ? $config['modules'] : [];
+
+        $patternCounts = [];
+        foreach ($patterns as $name => $list) {
+            if (is_array($list)) {
+                $patternCounts[(string) $name] = count($list);
+            }
+        }
+
+        $fetchedAt = (int) ($snapshot['fetched_at'] ?? 0);
+        if ($fetchedAt <= 0 && !empty($status['fetched_at'])) {
+            $fetchedAt = strtotime((string) $status['fetched_at']) ?: 0;
+        }
+
+        return [
+            'available'       => $snapshot !== null,
+            'enabled'         => !empty($status['enabled']),
+            'endpoint'        => (string) ($status['endpoint'] ?? ''),
+            'fetched_at'      => $fetchedAt > 0 ? date('Y-m-d H:i:s', $fetchedAt) : '',
+            'ttl'             => (int) ($snapshot['ttl'] ?? $status['ttl'] ?? 0),
+            'version'         => (string) ($snapshot['version'] ?? ''),
+            'module_names'    => array_keys($modules),
+            'pattern_counts'  => $patternCounts,
+            'patterns'        => $patterns,
+        ];
+    }
+
+    /**
+     * Resolve a localized label for a WAF module identifier.
+     *
+     * @param string $module Module identifier.
+     *
+     * @return string
+     */
+    protected function moduleLabel(string $module): string
+    {
+        $keys = [
+            'sql_injection'  => 'mod_sqli',
+            'xss'            => 'mod_xss',
+            'rce'            => 'mod_rce',
+            'lfi'            => 'mod_lfi',
+            'path_traversal' => 'mod_traversal',
+            'bad_bots'       => 'mod_bad_bots',
+            'ip_blocklist'   => 'mod_ip_blocklist',
+            'rate_limit'     => 'mod_rate_limit',
+            'not_found_abuse' => 'mod_not_found_abuse',
+            'method_allowlist' => 'mod_method_allowlist',
+            'uri_rules'      => 'mod_uri_rules',
+        ];
+
+        return isset($keys[$module])
+            ? trans('lavero-admin-wafu::wafu.' . $keys[$module])
+            : $module;
+    }
+
+    /**
      * Check whether the wafu_rule_suggestions migration has been run.
      *
      * @return bool
      */
     protected function suggestionsTableReady(): bool
     {
-        try {
-            $connection = config('admin.database.connection') ?: config('database.default');
-            $table = config('admin.extensions.wafu.rule_suggestions_table', 'wafu_rule_suggestions');
-
-            return Schema::connection($connection)->hasTable($table);
-        } catch (\Throwable) {
-            return false;
-        }
+        return WafuService::tableExists('rule_suggestions_table', 'wafu_rule_suggestions');
     }
 }

@@ -96,24 +96,7 @@ class WafuSettingsController extends Controller
 
     protected function loadRuleset(): ?array
     {
-        $possiblePaths = [
-            base_path('vendor/bespredel/wafu/ruleset.json'),
-            __DIR__ . '/../../../../../../vendor/bespredel/wafu/ruleset.json',
-        ];
-
-        foreach ($possiblePaths as $path) {
-            if (file_exists($path)) {
-                $content = @file_get_contents($path);
-                if ($content) {
-                    $json = @json_decode($content, true);
-                    if (is_array($json)) {
-                        return $json;
-                    }
-                }
-            }
-        }
-
-        return null;
+        return WafuService::loadRuleset();
     }
 
     protected function buildModulesData(?array $ruleset, array $settings): array
@@ -434,7 +417,10 @@ class WafuSettingsController extends Controller
             $patternLines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $rawPatterns) ?: [])));
             foreach ($patternLines as $patternLine) {
                 if (@preg_match($patternLine, '') === false) {
-                    admin_toastr("Invalid regex pattern in {$mod}: {$patternLine}", 'error');
+                    admin_toastr(trans('lavero-admin-wafu::wafu.invalid_regex_line_msg', [
+                        'module'  => trans('lavero-admin-wafu::wafu.mod_' . ($mod === 'sql_injection' ? 'sqli' : ($mod === 'path_traversal' ? 'traversal' : $mod))),
+                        'pattern' => $patternLine,
+                    ]), 'error');
 
                     return back()->withInput();
                 }

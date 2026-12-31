@@ -25,8 +25,14 @@ trait BootExtension
             $router->post('wafu/center/predictive/toggle', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@togglePredictive')->name('wafu.center.predictive.toggle');
             $router->post('wafu/center/suggestions/{id}/apply', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@applySuggestion')->name('wafu.center.suggestion.apply');
             $router->post('wafu/center/suggestions/{id}/dismiss', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@dismissSuggestion')->name('wafu.center.suggestion.dismiss');
+            $router->post('wafu/center/suggestions/{id}/status', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@updateSuggestionStatus')->name('wafu.center.suggestion.status');
+            $router->post('wafu/center/suggestions/{id}/revert', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@revertSuggestion')->name('wafu.center.suggestion.revert');
             $router->post('wafu/center/dry-run', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@dryRun')->name('wafu.center.dry_run');
             $router->post('wafu/center/rules', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@storeCustomRule')->name('wafu.center.rules.store');
+            $router->post('wafu/center/rules/update', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@updateCustomRule')->name('wafu.center.rules.update');
+            $router->post('wafu/center/rules/delete', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@deleteCustomRule')->name('wafu.center.rules.delete');
+            $router->post('wafu/center/modules/config', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@saveModuleRuleConfig')->name('wafu.center.module.config');
+            $router->post('wafu/center/remote/refresh', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@refreshRemoteRules')->name('wafu.center.remote.refresh');
             $router->post('wafu/center/subnet/block', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@blockSubnet')->name('wafu.center.subnet.block');
             $router->resource('wafu/events', 'LaveroAdmin\Admin\Wafu\Controllers\WafuEventController', ['as' => 'wafu']);
             $router->resource('wafu/journal', 'LaveroAdmin\Admin\Wafu\Controllers\WafuJournalController', ['as' => 'wafu']);

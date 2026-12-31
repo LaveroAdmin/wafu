@@ -11,6 +11,13 @@ class WafuSetting extends Model
 
     protected static ?array $memoryCache = null;
 
+    /**
+     * Monotonic settings revision used to invalidate derived static caches.
+     *
+     * @var int
+     */
+    protected static int $version = 0;
+
     protected $table = 'wafu_settings';
 
     protected $fillable = [
@@ -78,8 +85,19 @@ class WafuSetting extends Model
         static::flushCache($key);
     }
 
+    /**
+     * Get the current in-process settings revision.
+     *
+     * @return int
+     */
+    public static function version(): int
+    {
+        return static::$version;
+    }
+
     public static function flushCache(?string $key = null): void
     {
+        static::$version++;
         static::$memoryCache = null;
 
         try {

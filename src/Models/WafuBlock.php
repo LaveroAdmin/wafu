@@ -4,10 +4,26 @@ namespace LaveroAdmin\Admin\Wafu\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Schema;
+use LaveroAdmin\Admin\Wafu\Services\WafuService;
 
 class WafuBlock extends Model
 {
+    /**
+     * Per-process blocked IP lookup cache.
+     *
+     * @var array{exact: array<string, bool>, cidrs: array<int, string>}|null
+     */
+    protected static ?array $blockedLookup = null;
+
+    /**
+     * Per-process individual IP decision cache.
+     *
+     * @var array<string, bool>
+     */
+    protected static array $ipDecisionCache = [];
+
+    protected const IP_DECISION_CACHE_LIMIT = 500;
+
     protected $table = 'wafu_blocks';
 
     protected $fillable = [
@@ -35,10 +51,48 @@ class WafuBlock extends Model
 
     public static function clearCache(): void
     {
+        static::$blockedLookup = null;
+        static::$ipDecisionCache = [];
+
         try {
             Cache::forget('wafu_blocked_ips');
         } catch (\Throwable) {
         }
+    }
+
+    /**
+     * Load the blocked rule list once per process and split exact IPs from CIDRs.
+     *
+     * @return array{exact: array<string, bool>, cidrs: array<int, string>}
+     */
+    protected static function blockedLookup(): array
+    {
+        if (static::$blockedLookup !== null) {
+            return static::$blockedLookup;
+        }
+
+        $blockedList = Cache::remember('wafu_blocked_ips', 300, function () {
+            if (!WafuService::tableExists('blocks_table', 'wafu_blocks')) {
+                return [];
+            }
+
+            return static::where('is_blocked', true)->pluck('ip')->toArray();
+        });
+
+        $exact = [];
+        $cidrs = [];
+        foreach ((array) $blockedList as $rule) {
+            if (!is_string($rule) || $rule === '') {
+                continue;
+            }
+            if (str_contains($rule, '/')) {
+                $cidrs[] = $rule;
+            } else {
+                $exact[$rule] = true;
+            }
+        }
+
+        return static::$blockedLookup = ['exact' => $exact, 'cidrs' => $cidrs];
     }
 
     public static function isBlocked(?string $ip = null): bool
@@ -47,33 +101,33 @@ class WafuBlock extends Model
             return false;
         }
 
+        if (array_key_exists($ip, static::$ipDecisionCache)) {
+            return static::$ipDecisionCache[$ip];
+        }
+
         try {
-            $blockedList = Cache::remember('wafu_blocked_ips', 300, function () {
-                $connection = config('admin.database.connection') ?: config('database.default');
-                $table = config('admin.extensions.wafu.blocks_table', 'wafu_blocks');
+            $lookup = static::blockedLookup();
 
-                if (!Schema::connection($connection)->hasTable($table)) {
-                    return [];
-                }
-
-                return static::where('is_blocked', true)->pluck('ip')->toArray();
-            });
-
-            if (empty($blockedList)) {
-                return false;
-            }
-
-            if (in_array($ip, $blockedList, true)) {
-                return true;
-            }
-
-            foreach ($blockedList as $rule) {
-                if (str_contains($rule, '/') && static::ipMatchesCidr($ip, $rule)) {
-                    return true;
+            if (empty($lookup['exact']) && empty($lookup['cidrs'])) {
+                $result = false;
+            } elseif (isset($lookup['exact'][$ip])) {
+                $result = true;
+            } else {
+                $result = false;
+                foreach ($lookup['cidrs'] as $rule) {
+                    if (static::ipMatchesCidr($ip, $rule)) {
+                        $result = true;
+                        break;
+                    }
                 }
             }
 
-            return false;
+            if (count(static::$ipDecisionCache) >= self::IP_DECISION_CACHE_LIMIT) {
+                static::$ipDecisionCache = [];
+            }
+            static::$ipDecisionCache[$ip] = $result;
+
+            return $result;
         } catch (\Throwable) {
             return false;
         }

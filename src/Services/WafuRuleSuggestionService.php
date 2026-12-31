@@ -2,7 +2,6 @@
 
 namespace LaveroAdmin\Admin\Wafu\Services;
 
-use Illuminate\Support\Facades\Schema;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
 use LaveroAdmin\Admin\Wafu\Models\WafuEvent;
 use LaveroAdmin\Admin\Wafu\Models\WafuRuleSuggestion;
@@ -46,15 +45,7 @@ class WafuRuleSuggestionService
      *
      * @var array<int, string>
      */
-    public const PATTERN_MODULES = [
-        'sql_injection',
-        'xss',
-        'rce',
-        'lfi',
-        'path_traversal',
-        'bad_bots',
-        'uri_rules',
-    ];
+    public const PATTERN_MODULES = WafuService::PATTERN_MODULES;
 
     /**
      * Analyze recent WAF telemetry and upsert actionable rule suggestions.
@@ -229,12 +220,12 @@ class WafuRuleSuggestionService
     {
         $ruleValue = trim($ruleValue);
         if ($ruleValue === '') {
-            return ['ok' => false, 'error' => 'Rule value is empty.', 'matched_events' => 0, 'unique_ips' => 0, 'samples' => []];
+            return ['ok' => false, 'error' => trans('lavero-admin-wafu::wafu.sug_empty_value'), 'matched_events' => 0, 'unique_ips' => 0, 'samples' => []];
         }
 
         if (in_array($type, [WafuRuleSuggestion::TYPE_CUSTOM_PATTERN, WafuRuleSuggestion::TYPE_BAD_BOT_UA], true)) {
             if (@preg_match($ruleValue, '') === false) {
-                return ['ok' => false, 'error' => 'Invalid PCRE regex pattern.', 'matched_events' => 0, 'unique_ips' => 0, 'samples' => []];
+                return ['ok' => false, 'error' => trans('lavero-admin-wafu::wafu.sug_invalid_regex'), 'matched_events' => 0, 'unique_ips' => 0, 'samples' => []];
             }
         }
 
@@ -309,8 +300,12 @@ class WafuRuleSuggestionService
      */
     public static function apply(WafuRuleSuggestion $suggestion, ?string $overrideValue = null, ?int $adminId = null): array
     {
-        $value = trim($overrideValue !== null && trim($overrideValue) !== '' ? $overrideValue : (string) $suggestion->rule_value);
+        $previousValue = trim((string) $suggestion->rule_value);
+        $value = trim($overrideValue !== null && trim($overrideValue) !== '' ? $overrideValue : $previousValue);
         $module = (string) ($suggestion->module ?? '');
+        $wasApplied = $suggestion->status === WafuRuleSuggestion::STATUS_APPLIED;
+        $valueChanged = $wasApplied && $previousValue !== '' && $previousValue !== $value;
+        $targetModule = $module;
 
         if ($value === '') {
             return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_empty_value')];
@@ -318,11 +313,10 @@ class WafuRuleSuggestionService
 
         switch ($suggestion->type) {
             case WafuRuleSuggestion::TYPE_URI_DENY_PREFIX:
-                if (!str_starts_with($value, '/')) {
-                    $value = '/' . $value;
+                $value = WafuService::normalizeUriPrefix($value);
+                if ($value === '') {
+                    return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_empty_value')];
                 }
-                WafuService::addCustomUriDenyPrefix($value);
-                WafuSetting::set('mod_uri_rules', true);
                 break;
 
             case WafuRuleSuggestion::TYPE_CUSTOM_PATTERN:
@@ -331,11 +325,12 @@ class WafuRuleSuggestionService
                 if (!in_array($targetModule, self::PATTERN_MODULES, true)) {
                     $targetModule = 'uri_rules';
                 }
-                if (@preg_match($value, '') === false) {
+                if (
+                    @preg_match($value, '') === false
+                    || (($value[0] ?? '') !== '/' && ($value[0] ?? '') !== '#')
+                ) {
                     return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_invalid_regex')];
                 }
-                WafuService::addCustomModulePattern($targetModule, $value);
-                WafuSetting::set("mod_{$targetModule}", true);
                 break;
 
             case WafuRuleSuggestion::TYPE_IP_BLOCK:
@@ -345,14 +340,74 @@ class WafuRuleSuggestionService
                 if (WafuService::isIpWhitelisted($value)) {
                     return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_ip_whitelisted')];
                 }
-                WafuBlock::block($value, 'Applied from Security Center: ' . mb_substr($suggestion->title, 0, 180));
                 break;
 
             case WafuRuleSuggestion::TYPE_CIDR_BLOCK:
                 if (!str_contains($value, '/') || !WafuThreatIntelService::isPublicCidr($value)) {
                     return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_invalid_cidr')];
                 }
-                WafuBlock::block($value, 'Applied subnet block from Security Center: ' . mb_substr($suggestion->title, 0, 160));
+                break;
+
+            case WafuRuleSuggestion::TYPE_MODULE_HARDENING:
+                break;
+
+            case WafuRuleSuggestion::TYPE_RATE_LIMIT_TUNING:
+            case WafuRuleSuggestion::TYPE_NOT_FOUND_TUNING:
+                if (!ctype_digit($value) || (int) $value < 1) {
+                    return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_invalid_number')];
+                }
+                break;
+
+            case WafuRuleSuggestion::TYPE_FALSE_POSITIVE_REVIEW:
+                return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_manual_review_only')];
+
+            default:
+                return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_unsupported_type')];
+        }
+
+        $fingerprint = $suggestion->fingerprint;
+        $newFingerprint = WafuRuleSuggestion::makeFingerprint($suggestion->type, $suggestion->module, $value);
+        if ($newFingerprint !== $fingerprint) {
+            $collision = WafuRuleSuggestion::query()
+                ->where('fingerprint', $newFingerprint)
+                ->where($suggestion->getKeyName(), '!=', $suggestion->getKey())
+                ->exists();
+            if ($collision) {
+                return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_duplicate_value')];
+            }
+            $fingerprint = $newFingerprint;
+        }
+
+        switch ($suggestion->type) {
+            case WafuRuleSuggestion::TYPE_URI_DENY_PREFIX:
+                if ($valueChanged) {
+                    WafuService::removeCustomUriDenyPrefix($previousValue);
+                }
+                WafuService::addCustomUriDenyPrefix($value);
+                WafuSetting::set('mod_uri_rules', true);
+                break;
+
+            case WafuRuleSuggestion::TYPE_CUSTOM_PATTERN:
+            case WafuRuleSuggestion::TYPE_BAD_BOT_UA:
+                if ($valueChanged) {
+                    WafuService::removeCustomModulePattern($targetModule, $previousValue);
+                }
+                WafuService::addCustomModulePattern($targetModule, $value);
+                WafuSetting::set("mod_{$targetModule}", true);
+                break;
+
+            case WafuRuleSuggestion::TYPE_IP_BLOCK:
+                if ($valueChanged) {
+                    static::removeAppliedIpBlock($previousValue);
+                }
+                WafuBlock::block($value, static::appliedBlockReason($suggestion, false));
+                break;
+
+            case WafuRuleSuggestion::TYPE_CIDR_BLOCK:
+                if ($valueChanged) {
+                    static::removeAppliedIpBlock($previousValue);
+                }
+                WafuBlock::block($value, static::appliedBlockReason($suggestion, true));
                 break;
 
             case WafuRuleSuggestion::TYPE_MODULE_HARDENING:
@@ -371,34 +426,96 @@ class WafuRuleSuggestionService
                 break;
 
             case WafuRuleSuggestion::TYPE_RATE_LIMIT_TUNING:
-                if (ctype_digit($value)) {
-                    WafuSetting::set('rate_limit_limit', max(10, (int) $value));
-                }
+                WafuSetting::set('rate_limit_limit', max(10, (int) $value));
                 break;
 
             case WafuRuleSuggestion::TYPE_NOT_FOUND_TUNING:
-                if (ctype_digit($value)) {
-                    WafuSetting::set('not_found_threshold', max(5, (int) $value));
-                }
+                WafuSetting::set('not_found_threshold', max(5, (int) $value));
                 break;
-
-            case WafuRuleSuggestion::TYPE_FALSE_POSITIVE_REVIEW:
-                return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_manual_review_only')];
-
-            default:
-                return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_unsupported_type')];
         }
 
         WafuService::forgetKernel();
 
         $suggestion->update([
-            'rule_value' => $value,
-            'status'     => WafuRuleSuggestion::STATUS_APPLIED,
-            'applied_at' => now(),
-            'applied_by' => $adminId,
+            'fingerprint'  => $fingerprint,
+            'rule_value'   => $value,
+            'status'       => WafuRuleSuggestion::STATUS_APPLIED,
+            'applied_at'   => now(),
+            'applied_by'   => $adminId,
+            'dismissed_at' => null,
         ]);
 
         return ['ok' => true, 'message' => trans('lavero-admin-wafu::wafu.sug_applied_msg')];
+    }
+
+    /**
+     * Edit the stored rule value of a suggestion without changing its status.
+     *
+     * @param WafuRuleSuggestion $suggestion Suggestion record.
+     * @param string             $value      New rule value.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    public static function updateValue(WafuRuleSuggestion $suggestion, string $value): array
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_empty_value')];
+        }
+
+        switch ($suggestion->type) {
+            case WafuRuleSuggestion::TYPE_URI_DENY_PREFIX:
+                $normalized = WafuService::normalizeUriPrefix($value);
+                if ($normalized === '') {
+                    return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_empty_value')];
+                }
+                $value = $normalized;
+                break;
+
+            case WafuRuleSuggestion::TYPE_CUSTOM_PATTERN:
+            case WafuRuleSuggestion::TYPE_BAD_BOT_UA:
+                if (WafuService::normalizeCustomPattern($value) === '') {
+                    return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_invalid_regex')];
+                }
+                break;
+
+            case WafuRuleSuggestion::TYPE_IP_BLOCK:
+                if (filter_var($value, FILTER_VALIDATE_IP) === false) {
+                    return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_invalid_ip')];
+                }
+                break;
+
+            case WafuRuleSuggestion::TYPE_CIDR_BLOCK:
+                if (!str_contains($value, '/') || !WafuThreatIntelService::isPublicCidr($value)) {
+                    return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_invalid_cidr')];
+                }
+                break;
+
+            case WafuRuleSuggestion::TYPE_RATE_LIMIT_TUNING:
+            case WafuRuleSuggestion::TYPE_NOT_FOUND_TUNING:
+                if (!ctype_digit($value) || (int) $value < 1) {
+                    return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_invalid_number')];
+                }
+                break;
+        }
+
+        $fingerprint = WafuRuleSuggestion::makeFingerprint($suggestion->type, $suggestion->module, $value);
+        if ($fingerprint !== $suggestion->fingerprint) {
+            $collision = WafuRuleSuggestion::query()
+                ->where('fingerprint', $fingerprint)
+                ->where($suggestion->getKeyName(), '!=', $suggestion->getKey())
+                ->exists();
+            if ($collision) {
+                return ['ok' => false, 'message' => trans('lavero-admin-wafu::wafu.sug_duplicate_value')];
+            }
+        }
+
+        $suggestion->update([
+            'fingerprint' => $fingerprint,
+            'rule_value'  => $value,
+        ]);
+
+        return ['ok' => true, 'message' => trans('lavero-admin-wafu::wafu.sug_updated_msg')];
     }
 
     /**
@@ -414,6 +531,122 @@ class WafuRuleSuggestionService
             'status'       => WafuRuleSuggestion::STATUS_DISMISSED,
             'dismissed_at' => now(),
         ]);
+    }
+
+    /**
+     * Return a suggestion (applied or dismissed) back to the pending queue.
+     *
+     * @param WafuRuleSuggestion $suggestion Suggestion record.
+     *
+     * @return void
+     */
+    public static function reset(WafuRuleSuggestion $suggestion): void
+    {
+        $suggestion->update([
+            'status'       => WafuRuleSuggestion::STATUS_PENDING,
+            'applied_at'   => null,
+            'applied_by'   => null,
+            'dismissed_at' => null,
+        ]);
+    }
+
+    /**
+     * Revert the live effect of an applied suggestion (when removable) and reopen it as pending.
+     *
+     * @param WafuRuleSuggestion $suggestion Suggestion record.
+     *
+     * @return array{ok: bool, message: string, reverted: bool}
+     */
+    public static function revert(WafuRuleSuggestion $suggestion): array
+    {
+        $value = trim((string) $suggestion->rule_value);
+        $module = (string) ($suggestion->module ?? '');
+        $reverted = false;
+
+        if ($value !== '') {
+            switch ($suggestion->type) {
+                case WafuRuleSuggestion::TYPE_URI_DENY_PREFIX:
+                    $reverted = WafuService::removeCustomUriDenyPrefix($value);
+                    break;
+
+                case WafuRuleSuggestion::TYPE_CUSTOM_PATTERN:
+                case WafuRuleSuggestion::TYPE_BAD_BOT_UA:
+                    $targetModule = $suggestion->type === WafuRuleSuggestion::TYPE_BAD_BOT_UA ? 'bad_bots' : $module;
+                    if (in_array($targetModule, self::PATTERN_MODULES, true)) {
+                        $reverted = WafuService::removeCustomModulePattern($targetModule, $value);
+                    }
+                    break;
+
+                case WafuRuleSuggestion::TYPE_IP_BLOCK:
+                case WafuRuleSuggestion::TYPE_CIDR_BLOCK:
+                    $reverted = static::removeAppliedIpBlock($value);
+                    break;
+            }
+        }
+
+        WafuService::forgetKernel();
+        static::reset($suggestion);
+
+        return [
+            'ok'       => true,
+            'reverted' => $reverted,
+            'message'  => $reverted
+                ? trans('lavero-admin-wafu::wafu.sug_reverted_msg')
+                : trans('lavero-admin-wafu::wafu.sug_reopened_msg'),
+        ];
+    }
+
+    /**
+     * Build the block reason used when a suggestion blocks an IP or subnet.
+     *
+     * @param WafuRuleSuggestion $suggestion  Suggestion record.
+     * @param bool               $isSubnet    Whether the target is a CIDR subnet.
+     *
+     * @return string
+     */
+    protected static function appliedBlockReason(WafuRuleSuggestion $suggestion, bool $isSubnet): string
+    {
+        if ($isSubnet) {
+            return 'Applied subnet block from Security Center: ' . mb_substr((string) $suggestion->title, 0, 160);
+        }
+
+        return 'Applied from Security Center: ' . mb_substr((string) $suggestion->title, 0, 180);
+    }
+
+    /**
+     * Remove an IP/CIDR block previously created by applying a suggestion.
+     *
+     * @param string $value IP or CIDR value.
+     *
+     * @return bool
+     */
+    protected static function removeAppliedIpBlock(string $value): bool
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return false;
+        }
+
+        try {
+            $record = WafuBlock::query()->where('ip', $value)->first();
+            if ($record === null || !$record->is_blocked) {
+                return false;
+            }
+
+            $reason = (string) $record->reason;
+            $isApplied = str_starts_with($reason, 'Applied from Security Center:')
+                || str_starts_with($reason, 'Applied subnet block from Security Center:');
+
+            if (!$isApplied) {
+                return false;
+            }
+
+            WafuBlock::unblock($value);
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**
@@ -435,7 +668,7 @@ class WafuRuleSuggestionService
             'contains' => '#' . preg_quote($value, '#') . '#i',
             'prefix'   => '#^' . preg_quote($value, '#') . '#i',
             'exact'    => '#^' . preg_quote($value, '#') . '$#i',
-            'regex'    => $value,
+            'regex'    => static::normalizeRegexInput($value),
             default    => '',
         };
 
@@ -444,6 +677,30 @@ class WafuRuleSuggestionService
         }
 
         return $pattern;
+    }
+
+    /**
+     * Normalize a raw regex input into a delimiter form accepted by the WAFU core.
+     *
+     * @param string $value Raw regex with or without delimiters.
+     *
+     * @return string Valid PCRE pattern or empty string.
+     */
+    protected static function normalizeRegexInput(string $value): string
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return '';
+        }
+
+        $first = $value[0];
+        if ($first === '/' || $first === '#') {
+            return @preg_match($value, '') !== false ? $value : '';
+        }
+
+        $wrapped = '#' . $value . '#';
+
+        return @preg_match($wrapped, '') !== false ? $wrapped : '';
     }
 
     /**
@@ -902,12 +1159,6 @@ class WafuRuleSuggestionService
      */
     protected static function tableExists(string $defaultTable): bool
     {
-        try {
-            $connection = config('admin.database.connection') ?: config('database.default');
-
-            return Schema::connection($connection)->hasTable($defaultTable);
-        } catch (\Throwable) {
-            return false;
-        }
+        return WafuService::tableExists($defaultTable . '_table', $defaultTable);
     }
 }
