@@ -8,6 +8,9 @@ use LaveroAdmin\Admin\Form;
 use LaveroAdmin\Admin\Grid;
 use LaveroAdmin\Admin\Layout\Content;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
+use LaveroAdmin\Admin\Wafu\Services\WafuRuleSuggestionService;
+use LaveroAdmin\Admin\Wafu\Services\WafuService;
+use LaveroAdmin\Admin\Wafu\Services\WafuThreatIntelService;
 
 class WafuBlockController extends Controller
 {
@@ -22,7 +25,12 @@ class WafuBlockController extends Controller
 
             $grid->column('id', __('admin.id'))->sortable();
             $grid->column('ip', trans('lavero-admin-wafu::wafu.ip_cidr'))->display(function ($ip) {
-                return '<code class="la-code">' . e((string) $ip) . '</code>';
+                $url = admin_url('wafu/blocks/' . $this->id);
+                $typeBadge = str_contains((string) $ip, '/')
+                    ? ' <span class="la-badge la-badge--info ms-1">CIDR</span>'
+                    : '';
+
+                return '<a href="' . e($url) . '" class="text-decoration-none"><code class="la-code">' . e((string) $ip) . '</code></a>' . $typeBadge;
             })->sortable();
 
             $grid->column('reason', trans('lavero-admin-wafu::wafu.reason'))->limit(50);
@@ -48,6 +56,29 @@ class WafuBlockController extends Controller
             });
 
             $content->body($grid);
+        });
+    }
+
+    /**
+     * Render the detailed attacker dossier for a blocked IP or CIDR rule.
+     *
+     * @param mixed $id Block rule identifier.
+     *
+     * @return Content
+     */
+    public function show(mixed $id): Content
+    {
+        return Admin::content(function (Content $content) use ($id) {
+            $block = WafuBlock::findOrFail($id);
+            $dossier = WafuThreatIntelService::getBlockDossier($block);
+            $suggestions = WafuRuleSuggestionService::generateSuggestionsForIp((string) $block->ip, $dossier);
+            $isWhitelisted = !$dossier['is_cidr'] && WafuService::isIpWhitelisted((string) $block->ip);
+
+            $content->title(trans('lavero-admin-wafu::wafu.block_dossier_title'));
+            $content->description((string) $block->ip);
+
+            $html = view('lavero-admin-wafu::blocks.show', compact('block', 'dossier', 'suggestions', 'isWhitelisted'))->render();
+            $content->body($html);
         });
     }
 

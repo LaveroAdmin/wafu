@@ -3,6 +3,7 @@
 namespace LaveroAdmin\Admin\Wafu;
 
 use Illuminate\Support\ServiceProvider;
+use LaveroAdmin\Admin\Wafu\Console\AnalyzeWafuCommand;
 use LaveroAdmin\Admin\Wafu\Middleware\WafuFirewallMiddleware;
 
 class WafuServiceProvider extends ServiceProvider
@@ -14,6 +15,12 @@ class WafuServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(__DIR__ . '/../resources/lang', 'lavero-admin-wafu');
 
         Wafu::boot();
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([
+                AnalyzeWafuCommand::class,
+            ]);
+        }
 
         if ($this->app->bound('router')) {
             $this->app['router']->aliasMiddleware('wafu.firewall', WafuFirewallMiddleware::class);

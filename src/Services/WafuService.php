@@ -117,6 +117,99 @@ class WafuService
         return max(1, (int) WafuSetting::get('auto_block_window_minutes', config('wafu.auto_block.window_minutes', 10)));
     }
 
+    /**
+     * Determine whether opt-in predictive subnet auto-blocking is enabled.
+     *
+     * @return bool
+     */
+    public static function isPredictiveAutoBlockEnabled(): bool
+    {
+        return static::toBool(
+            WafuSetting::get('predictive_auto_block_enabled', config('wafu.predictive.auto_block_enabled', false)),
+            false
+        );
+    }
+
+    /**
+     * Get custom URI deny prefixes stored in WAF settings.
+     *
+     * @return array<int, string>
+     */
+    public static function getCustomUriDenyPrefixes(): array
+    {
+        return static::parseLines((string) WafuSetting::get('uri_rules_deny_prefix', ''));
+    }
+
+    /**
+     * Append a URI deny prefix to WAF settings if not already present.
+     *
+     * @param string $prefix Normalized URI prefix (for example `/.env` or `/wp-login.php`).
+     *
+     * @return bool
+     */
+    public static function addCustomUriDenyPrefix(string $prefix): bool
+    {
+        $prefix = trim($prefix);
+        if ($prefix === '') {
+            return false;
+        }
+
+        if (!str_starts_with($prefix, '/')) {
+            $prefix = '/' . $prefix;
+        }
+
+        $existing = static::getCustomUriDenyPrefixes();
+        if (in_array($prefix, $existing, true)) {
+            return false;
+        }
+
+        $existing[] = $prefix;
+        WafuSetting::set('uri_rules_deny_prefix', implode("\n", $existing));
+        static::forgetKernel();
+
+        return true;
+    }
+
+    /**
+     * Get custom PCRE patterns configured for a module.
+     *
+     * @param string $module WAF module identifier.
+     *
+     * @return array<int, string>
+     */
+    public static function getCustomModulePatterns(string $module): array
+    {
+        return static::parseLines((string) WafuSetting::get("mod_{$module}_custom_patterns", ''));
+    }
+
+    /**
+     * Append a validated PCRE pattern to a module's custom patterns setting.
+     *
+     * @param string $module  WAF module identifier.
+     * @param string $pattern Valid PCRE regex pattern.
+     *
+     * @return bool
+     */
+    public static function addCustomModulePattern(string $module, string $pattern): bool
+    {
+        $module = trim($module);
+        $pattern = trim($pattern);
+        if ($module === '' || $pattern === '' || @preg_match($pattern, '') === false) {
+            return false;
+        }
+
+        $existing = static::getCustomModulePatterns($module);
+        if (in_array($pattern, $existing, true)) {
+            return false;
+        }
+
+        $existing[] = $pattern;
+        WafuSetting::set("mod_{$module}_custom_patterns", implode("\n", $existing));
+        static::forgetKernel();
+
+        return true;
+    }
+
     public static function isModuleEnabled(string $module): bool
     {
         $module = trim($module);
@@ -314,6 +407,20 @@ class WafuService
             $modules['not_found_abuse']['interval'] = max(1, $interval);
             $modules['not_found_abuse']['key_by'] = in_array($keyBy, ['ip', 'ip+uri'], true) ? $keyBy : 'ip';
             $modules['not_found_abuse']['on_exceed'] = in_array($action, ['block', 'challenge', 'log'], true) ? $action : 'block';
+        }
+
+        if (isset($modules['uri_rules']) && is_array($modules['uri_rules'])) {
+            $customPrefixes = static::getCustomUriDenyPrefixes();
+            if (!empty($customPrefixes)) {
+                $existingPrefixes = (array) ($modules['uri_rules']['deny_prefix'] ?? []);
+                $modules['uri_rules']['deny_prefix'] = array_values(array_unique(array_merge($existingPrefixes, $customPrefixes)));
+            }
+
+            $customUriPatterns = static::getCustomModulePatterns('uri_rules');
+            if (!empty($customUriPatterns)) {
+                $existingPatterns = (array) ($modules['uri_rules']['patterns'] ?? []);
+                $modules['uri_rules']['patterns'] = array_values(array_unique(array_merge($existingPatterns, $customUriPatterns)));
+            }
         }
 
         $config['modules'] = $modules;
