@@ -4,6 +4,7 @@ namespace LaveroAdmin\Admin\Wafu\Console;
 
 use Illuminate\Console\Command;
 use LaveroAdmin\Admin\Wafu\Services\WafuRuleSuggestionService;
+use LaveroAdmin\Admin\Wafu\Services\WafuService;
 use LaveroAdmin\Admin\Wafu\Services\WafuThreatIntelService;
 
 /**
@@ -16,7 +17,7 @@ class AnalyzeWafuCommand extends Command
      *
      * @var string
      */
-    protected $signature = 'wafu:analyze {--days=7 : Lookback window in days}';
+    protected $signature = 'wafu:analyze {--days=7 : Lookback window in days} {--prune-days=0 : Delete events and journals older than N days (0 disables pruning)}';
 
     /**
      * Console command description.
@@ -44,6 +45,12 @@ class AnalyzeWafuCommand extends Command
 
         if ($result['auto_blocked_subnets'] > 0) {
             $this->warn("Auto-blocked subnets: {$result['auto_blocked_subnets']}");
+        }
+
+        $pruneDays = max(0, (int) $this->option('prune-days'));
+        if ($pruneDays > 0) {
+            $pruned = WafuService::pruneOldRecords($pruneDays, $pruneDays);
+            $this->line("Pruned older than {$pruneDays}d: {$pruned['events']} events, {$pruned['journals']} journals");
         }
 
         return self::SUCCESS;

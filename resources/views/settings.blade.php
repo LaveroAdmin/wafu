@@ -1,8 +1,9 @@
 <form action="{{ route('wafu.settings.save') }}" method="POST" class="p-3">
     @csrf
 
-    <div class="alert alert-light border d-flex align-items-center justify-content-between py-2 px-3 mb-3 small text-muted">
-        <span><i class="icon-bolt text-warning me-2"></i>{{ trans('lavero-admin-wafu::wafu.cache_info_note') }}</span>
+    <div class="d-flex align-items-center gap-2 py-2 px-3 mb-3 rounded-3 border small text-muted" style="background: var(--la-surface-subtle);">
+        <i class="icon-bolt text-warning"></i>
+        <span>{{ trans('lavero-admin-wafu::wafu.cache_info_note') }}</span>
     </div>
 
     <ul class="nav nav-tabs mb-4" id="wafuSettingsTabs" role="tablist">
@@ -45,7 +46,7 @@
                     <div class="form-check mb-2">
                         <input class="form-check-input" type="radio" name="mode" id="modeEnforce" value="enforce" {{ ($settings['mode'] ?? 'enforce') === 'enforce' ? 'checked' : '' }}>
                         <label class="form-check-label" for="modeEnforce">
-                            <span class="badge bg-danger me-1">{{ trans('lavero-admin-wafu::wafu.mode_enforce') }}</span> {{ trans('lavero-admin-wafu::wafu.mode_enforce_desc') }}
+                            <span class="la-badge la-badge--danger me-1">{{ trans('lavero-admin-wafu::wafu.mode_enforce') }}</span> {{ trans('lavero-admin-wafu::wafu.mode_enforce_desc') }}
                         </label>
                     </div>
                     <div class="form-check">
@@ -131,14 +132,14 @@
                     <div class="form-check mb-2">
                         <input class="form-check-input" type="radio" name="access_log_driver" id="wafuJournalDatabase" value="database" {{ ($settings['access_log_driver'] ?? 'database') === 'database' ? 'checked' : '' }}>
                         <label class="form-check-label" for="wafuJournalDatabase">
-                            <span class="badge bg-primary me-1">{{ trans('lavero-admin-wafu::wafu.access_log_driver_database') }}</span>
+                            <span class="la-badge la-badge--primary-soft me-1">{{ trans('lavero-admin-wafu::wafu.access_log_driver_database') }}</span>
                             {{ trans('lavero-admin-wafu::wafu.access_log_driver_database_desc') }}
                         </label>
                     </div>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" name="access_log_driver" id="wafuJournalLaravel" value="laravel" {{ ($settings['access_log_driver'] ?? '') === 'laravel' ? 'checked' : '' }}>
                         <label class="form-check-label" for="wafuJournalLaravel">
-                            <span class="badge bg-secondary me-1">{{ trans('lavero-admin-wafu::wafu.access_log_driver_laravel') }}</span>
+                            <span class="la-badge la-badge--neutral me-1">{{ trans('lavero-admin-wafu::wafu.access_log_driver_laravel') }}</span>
                             {{ trans('lavero-admin-wafu::wafu.access_log_driver_laravel_desc') }}
                         </label>
                     </div>

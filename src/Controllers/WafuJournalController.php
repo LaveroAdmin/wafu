@@ -29,24 +29,24 @@ class WafuJournalController extends Controller
             $grid->column('ip', trans('lavero-admin-wafu::wafu.ip'))->display(function ($ip) {
                 $isBlocked = WafuBlock::isBlocked($ip);
                 $badge = $isBlocked
-                    ? '<span class="badge bg-danger ms-1">' . trans('lavero-admin-wafu::wafu.blocked') . '</span>'
-                    : '<span class="badge bg-secondary ms-1">' . trans('lavero-admin-wafu::wafu.active') . '</span>';
+                    ? '<span class="la-badge la-badge--danger ms-1">' . e(trans('lavero-admin-wafu::wafu.blocked')) . '</span>'
+                    : '<span class="la-badge la-badge--neutral ms-1">' . e(trans('lavero-admin-wafu::wafu.active')) . '</span>';
 
-                return '<code class="la-code">' . htmlspecialchars((string) $ip, ENT_QUOTES) . '</code>' . $badge;
+                return '<code class="la-code">' . e((string) $ip) . '</code>' . $badge;
             })->sortable();
 
             $grid->column('method', trans('lavero-admin-wafu::wafu.method'))->display(function ($method) {
                 $colors = [
                     'GET'    => 'success',
-                    'POST'   => 'primary',
+                    'POST'   => 'primary-soft',
                     'PUT'    => 'warning',
                     'DELETE' => 'danger',
                     'PATCH'  => 'info',
-                    'HEAD'   => 'secondary',
+                    'HEAD'   => 'neutral',
                 ];
-                $color = $colors[strtoupper((string) $method)] ?? 'secondary';
+                $color = $colors[strtoupper((string) $method)] ?? 'neutral';
 
-                return '<span class="badge bg-' . $color . '">' . htmlspecialchars((string) $method, ENT_QUOTES) . '</span>';
+                return '<span class="la-badge la-badge--' . e($color) . '">' . e((string) $method) . '</span>';
             })->sortable();
 
             $grid->column('uri', trans('lavero-admin-wafu::wafu.uri'))->display(function ($uri) {
@@ -57,15 +57,15 @@ class WafuJournalController extends Controller
             });
 
             $grid->column('watch', trans('lavero-admin-wafu::wafu.journal_watch'))->display(function ($watch) {
-                $color = $watch === 'trigger' ? 'warning' : 'secondary';
+                $color = $watch === 'trigger' ? 'warning' : 'neutral';
 
-                return '<span class="badge bg-' . $color . '">' . htmlspecialchars((string) $watch, ENT_QUOTES) . '</span>';
+                return '<span class="la-badge la-badge--' . e($color) . '">' . e((string) $watch) . '</span>';
             })->sortable();
 
             $grid->column('decision', trans('lavero-admin-wafu::wafu.journal_decision'))->display(function ($decision) {
                 $color = $decision === 'block' ? 'danger' : ($decision === 'match' ? 'warning' : 'success');
 
-                return '<span class="badge bg-' . $color . '">' . htmlspecialchars((string) $decision, ENT_QUOTES) . '</span>';
+                return '<span class="la-badge la-badge--' . e($color) . '">' . e((string) $decision) . '</span>';
             })->sortable();
 
             $grid->column('reason', trans('lavero-admin-wafu::wafu.reason'))->limit(45);
@@ -127,13 +127,20 @@ class WafuJournalController extends Controller
             $whitelistUrl = route('wafu.event.whitelist_ip');
             $excludeUrl = route('wafu.event.exclude_route');
             $blockLabel = $isBlocked ? trans('lavero-admin-wafu::wafu.unblock_ip') : trans('lavero-admin-wafu::wafu.block_ip');
-            $blockBtnClass = $isBlocked ? 'btn-outline-success' : 'btn-outline-danger';
+            $blockBtnClass = $isBlocked ? 'btn-soft-success' : 'btn-soft-danger';
             $whitelistLabel = trans('lavero-admin-wafu::wafu.whitelist_ip');
             $excludeLabel = trans('lavero-admin-wafu::wafu.exclude_route');
+            $blockRecord = WafuBlock::query()->where('ip', (string) $entry->ip)->first();
+            $dossierHtml = '';
+            if ($blockRecord !== null) {
+                $dossierUrl = e(admin_url('wafu/blocks/' . $blockRecord->id));
+                $dossierLabel = e(trans('lavero-admin-wafu::wafu.open_dossier'));
+                $dossierHtml = "<a href=\"{$dossierUrl}\" class=\"btn btn-sm btn-soft-primary\"><i class=\"icon-shield-alt me-1\"></i>{$dossierLabel}</a>";
+            }
 
             $quickActionsHtml = <<<HTML
-<div class="card mb-3">
-    <div class="card-body d-flex flex-wrap align-items-center gap-2 py-2 px-3">
+<div class="la-toolbar">
+    <div class="la-toolbar-group">
         <form action="{$toggleUrl}" method="POST" class="d-inline">
             <input type="hidden" name="_token" value="{$csrf}">
             <input type="hidden" name="ip" value="{$ipEscaped}">
@@ -149,14 +156,15 @@ class WafuJournalController extends Controller
                 <i class="icon-check-circle me-1"></i>{$whitelistLabel} ({$ipEscaped})
             </button>
         </form>
-        <form action="{$excludeUrl}" method="POST" class="d-inline-flex align-items-center gap-1 ms-md-auto">
-            <input type="hidden" name="_token" value="{$csrf}">
-            <input type="text" name="route" value="{$routeEscaped}" class="form-control form-control-sm font-monospace" style="min-width: 220px;">
-            <button type="submit" class="btn btn-sm btn-outline-secondary text-nowrap">
-                <i class="icon-filter me-1"></i>{$excludeLabel}
-            </button>
-        </form>
+        {$dossierHtml}
     </div>
+    <form action="{$excludeUrl}" method="POST" class="d-inline-flex align-items-center gap-1 ms-md-auto">
+        <input type="hidden" name="_token" value="{$csrf}">
+        <input type="text" name="route" value="{$routeEscaped}" class="form-control form-control-sm font-monospace" style="min-width: 220px;">
+        <button type="submit" class="btn btn-sm btn-outline-secondary text-nowrap">
+            <i class="icon-filter me-1"></i>{$excludeLabel}
+        </button>
+    </form>
 </div>
 HTML;
 

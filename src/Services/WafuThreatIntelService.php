@@ -3,6 +3,7 @@
 namespace LaveroAdmin\Admin\Wafu\Services;
 
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
 use LaveroAdmin\Admin\Wafu\Models\WafuEvent;
 use LaveroAdmin\Admin\Wafu\Models\WafuJournal;
@@ -224,6 +225,7 @@ class WafuThreatIntelService
 
         $isAutoBlock = str_starts_with((string) $block->reason, 'Auto-blocked:');
         $durationText = static::formatDuration($block->blocked_at, $block->unblocked_at);
+        $activityBuckets = static::buildActivityBuckets($events, $firstSeen, $lastSeen);
 
         return [
             'target'           => $target,
@@ -245,6 +247,7 @@ class WafuThreatIntelService
             ],
             'first_seen'       => $firstSeen,
             'last_seen'        => $lastSeen,
+            'activity_buckets' => $activityBuckets,
             'vectors'          => $vectors,
             'methods'          => $methodsMap,
             'statuses'         => $statusesMap,
@@ -267,20 +270,62 @@ class WafuThreatIntelService
     public static function getSecurityPosture(int $days = 7): array
     {
         $days = max(1, min(90, $days));
-        $since = now()->subDays($days);
+        $cacheKey = 'wafu_posture:' . $days . ':v' . WafuService::postureCacheVersion();
 
-        $events = static::eventsTableExists()
+        try {
+            $cached = Cache::remember($cacheKey, 60, static fn (): array => static::computeSecurityPosture($days));
+            if (is_array($cached)) {
+                return $cached;
+            }
+        } catch (\Throwable) {
+        }
+
+        return static::computeSecurityPosture($days);
+    }
+
+    /**
+     * Compute fresh security posture metrics without reading the cache.
+     *
+     * @param int $days Lookback window in days.
+     *
+     * @return array<string, mixed>
+     */
+    protected static function computeSecurityPosture(int $days): array
+    {
+        $since = now()->subDays($days);
+        $hasEventsTable = static::eventsTableExists();
+
+        $totalEventsExact = 0;
+        $blockedEventsExact = 0;
+        $uniqueIpsExact = 0;
+
+        if ($hasEventsTable) {
+            $agg = WafuEvent::query()
+                ->where('created_at', '>=', $since)
+                ->selectRaw('COUNT(*) as total_events, SUM(CASE WHEN blocked = 1 THEN 1 ELSE 0 END) as blocked_events, COUNT(DISTINCT ip) as unique_ips')
+                ->first();
+            if ($agg !== null) {
+                $totalEventsExact = (int) ($agg->total_events ?? 0);
+                $blockedEventsExact = (int) ($agg->blocked_events ?? 0);
+                $uniqueIpsExact = (int) ($agg->unique_ips ?? 0);
+            }
+        }
+
+        $events = $hasEventsTable
             ? WafuEvent::query()
+                ->select(['id', 'ip', 'uri', 'module', 'blocked', 'user_agent', 'created_at'])
                 ->where('created_at', '>=', $since)
                 ->orderBy('id', 'desc')
                 ->limit(3000)
                 ->get()
             : collect();
 
-        $totalEvents = $events->count();
-        $blockedEvents = $events->where('blocked', true)->count();
-        $reportEvents = $totalEvents - $blockedEvents;
+        $sampleCount = $events->count();
+        $totalEvents = max($totalEventsExact, $sampleCount);
+        $blockedEvents = $hasEventsTable ? $blockedEventsExact : $events->where('blocked', true)->count();
+        $reportEvents = max(0, $totalEvents - $blockedEvents);
 
+        $timelineMap = static::initTimelineBuckets($days);
         $moduleCounts = [];
         $uriCounts = [];
         $uriIps = [];
@@ -297,6 +342,14 @@ class WafuThreatIntelService
             $uriIps[$path][(string) $event->ip] = true;
             $uriModules[$path][$module] = ($uriModules[$path][$module] ?? 0) + 1;
 
+            $ts = $event->created_at;
+            if ($ts !== null) {
+                $bucketKey = $days === 1 ? $ts->format('Y-m-d H:00') : $ts->format('Y-m-d');
+                if (isset($timelineMap[$bucketKey])) {
+                    $timelineMap[$bucketKey]['count']++;
+                }
+            }
+
             $ip = (string) $event->ip;
             if ($ip !== '') {
                 $ipEvents[$ip][] = $event;
@@ -307,6 +360,8 @@ class WafuThreatIntelService
             }
         }
 
+        $timeline = static::finalizeTimelineBuckets($timelineMap);
+
         arsort($moduleCounts);
         arsort($uriCounts);
 
@@ -315,7 +370,7 @@ class WafuThreatIntelService
             $vectors[] = [
                 'module'  => $module,
                 'count'   => $count,
-                'percent' => $totalEvents > 0 ? round(($count / $totalEvents) * 100, 1) : 0.0,
+                'percent' => $sampleCount > 0 ? round(($count / $sampleCount) * 100, 1) : 0.0,
             ];
         }
 
@@ -375,17 +430,29 @@ class WafuThreatIntelService
                     'subnet'         => static::subnetForIp($ip),
                     'has_pre_exploit' => $hasChain,
                 ];
-            }
 
-            if ($hasChain && !$isBlocked && !$isWhitelisted) {
-                $predictiveAlerts[] = [
-                    'type'       => 'recon_to_exploit',
-                    'severity'   => 'critical',
-                    'target'     => $ip,
-                    'count'      => count($list),
-                    'modules'    => array_keys($mods),
-                    'risk_score' => $risk['score'],
-                ];
+                if ($hasChain) {
+                    $predictiveAlerts[] = [
+                        'type'       => 'recon_to_exploit',
+                        'severity'   => 'critical',
+                        'target'     => $ip,
+                        'count'      => count($list),
+                        'modules'    => array_keys($mods),
+                        'risk_score' => $risk['score'],
+                    ];
+                }
+
+                $burstCount = static::detectFiveMinuteBurst($list);
+                if ($burstCount >= 10) {
+                    $predictiveAlerts[] = [
+                        'type'       => 'burst_attack',
+                        'severity'   => 'high',
+                        'target'     => $ip,
+                        'count'      => $burstCount,
+                        'modules'    => array_keys($mods),
+                        'risk_score' => max(65, $risk['score']),
+                    ];
+                }
             }
         }
 
@@ -407,7 +474,7 @@ class WafuThreatIntelService
         }
 
         usort($predictiveAlerts, static fn (array $a, array $b) => $b['risk_score'] <=> $a['risk_score']);
-        $predictiveAlerts = array_slice($predictiveAlerts, 0, 8);
+        $predictiveAlerts = array_slice($predictiveAlerts, 0, 10);
 
         $activeBlocksCount = static::blocksTableExists()
             ? WafuBlock::query()->where('is_blocked', true)->count()
@@ -432,15 +499,169 @@ class WafuThreatIntelService
                 'events'              => $totalEvents,
                 'blocked'             => $blockedEvents,
                 'report'              => $reportEvents,
-                'unique_ips'          => count($ipEvents),
+                'unique_ips'          => max($uniqueIpsExact, count($ipEvents)),
                 'active_blocks'       => $activeBlocksCount,
                 'pending_suggestions' => $pendingSuggestionsCount,
             ],
+            'timeline'          => $timeline,
             'vectors'           => $vectors,
             'hotspots'          => $hotspots,
             'active_attackers'  => $activeAttackers,
             'predictive_alerts' => $predictiveAlerts,
         ];
+    }
+
+    /**
+     * Initialize contiguous hourly or daily buckets for the posture activity timeline.
+     *
+     * @param int $days Lookback window in days.
+     *
+     * @return array<string, array{label: string, count: int}>
+     */
+    protected static function initTimelineBuckets(int $days): array
+    {
+        $buckets = [];
+        $now = now();
+
+        if ($days === 1) {
+            for ($i = 23; $i >= 0; $i--) {
+                $dt = $now->copy()->subHours($i);
+                $buckets[$dt->format('Y-m-d H:00')] = [
+                    'label' => $dt->format('H:00'),
+                    'count' => 0,
+                ];
+            }
+
+            return $buckets;
+        }
+
+        for ($i = $days - 1; $i >= 0; $i--) {
+            $dt = $now->copy()->subDays($i);
+            $buckets[$dt->format('Y-m-d')] = [
+                'label' => $dt->format('m-d'),
+                'count' => 0,
+            ];
+        }
+
+        return $buckets;
+    }
+
+    /**
+     * Convert keyed timeline buckets into a percentage-scaled list.
+     *
+     * @param array<string, array{label: string, count: int}> $map Bucket map.
+     *
+     * @return array<int, array{label: string, count: int, percent: float}>
+     */
+    protected static function finalizeTimelineBuckets(array $map): array
+    {
+        $max = 0;
+        foreach ($map as $bucket) {
+            if ($bucket['count'] > $max) {
+                $max = $bucket['count'];
+            }
+        }
+
+        $out = [];
+        foreach ($map as $bucket) {
+            $out[] = [
+                'label'   => $bucket['label'],
+                'count'   => $bucket['count'],
+                'percent' => $max > 0 ? round(($bucket['count'] / $max) * 100, 1) : 0.0,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Compute up to 12 activity buckets spanning an attacker's observed timeline.
+     *
+     * @param Collection<int, WafuEvent> $events    Target events.
+     * @param \DateTimeInterface|null    $firstSeen Earliest timestamp.
+     * @param \DateTimeInterface|null    $lastSeen  Latest timestamp.
+     *
+     * @return array<int, array{label: string, count: int, percent: float}>
+     */
+    protected static function buildActivityBuckets(Collection $events, ?\DateTimeInterface $firstSeen, ?\DateTimeInterface $lastSeen): array
+    {
+        if ($events->isEmpty() || $firstSeen === null || $lastSeen === null) {
+            return [];
+        }
+
+        $start = $firstSeen->getTimestamp();
+        $end = $lastSeen->getTimestamp();
+        $span = max(1, $end - $start);
+        $bucketCount = min(12, max(1, $events->count()));
+
+        if ($span <= 60) {
+            return [[
+                'label'   => $firstSeen->format('H:i'),
+                'count'   => $events->count(),
+                'percent' => 100.0,
+            ]];
+        }
+
+        $buckets = [];
+        $step = $span / $bucketCount;
+        $labelFormat = $span > 86400 * 2 ? 'm-d' : 'H:i';
+
+        for ($i = 0; $i < $bucketCount; $i++) {
+            $ts = (int) round($start + ($i * $step));
+            $buckets[$i] = [
+                'label' => date($labelFormat, $ts),
+                'count' => 0,
+            ];
+        }
+
+        foreach ($events as $event) {
+            if ($event->created_at === null) {
+                continue;
+            }
+            $offset = $event->created_at->getTimestamp() - $start;
+            $idx = (int) min($bucketCount - 1, max(0, floor($offset / $step)));
+            $buckets[$idx]['count']++;
+        }
+
+        return static::finalizeTimelineBuckets($buckets);
+    }
+
+    /**
+     * Find the maximum number of events generated by an IP within any 5-minute window.
+     *
+     * @param array<int, WafuEvent> $events Events for a single IP.
+     *
+     * @return int
+     */
+    protected static function detectFiveMinuteBurst(array $events): int
+    {
+        $timestamps = [];
+        foreach ($events as $event) {
+            if ($event->created_at !== null) {
+                $timestamps[] = $event->created_at->getTimestamp();
+            }
+        }
+
+        if (count($timestamps) < 10) {
+            return 0;
+        }
+
+        sort($timestamps);
+        $maxInWindow = 0;
+        $left = 0;
+        $total = count($timestamps);
+
+        for ($right = 0; $right < $total; $right++) {
+            while (($timestamps[$right] - $timestamps[$left]) > 300) {
+                $left++;
+            }
+            $windowSize = $right - $left + 1;
+            if ($windowSize > $maxInWindow) {
+                $maxInWindow = $windowSize;
+            }
+        }
+
+        return $maxInWindow;
     }
 
     /**
@@ -798,15 +1019,18 @@ class WafuThreatIntelService
             return collect();
         }
 
+        $columns = ['id', 'ip', 'method', 'uri', 'module', 'action', 'reason', 'status_code', 'user_agent', 'blocked', 'created_at'];
+
         if (!$isCidr) {
             return WafuEvent::query()
+                ->select($columns)
                 ->where('ip', $target)
                 ->orderBy('id', 'desc')
                 ->limit($limit)
                 ->get();
         }
 
-        $query = WafuEvent::query()->orderBy('id', 'desc');
+        $query = WafuEvent::query()->select($columns)->orderBy('id', 'desc');
         $prefix = static::sqlPrefixForCidr($target);
         if ($prefix !== null) {
             $query->where('ip', 'like', $prefix . '%');
@@ -834,15 +1058,18 @@ class WafuThreatIntelService
             return collect();
         }
 
+        $columns = ['id', 'ip', 'method', 'uri', 'phase', 'watch', 'decision', 'reason', 'status_code', 'user_agent', 'created_at'];
+
         if (!$isCidr) {
             return WafuJournal::query()
+                ->select($columns)
                 ->where('ip', $target)
                 ->orderBy('id', 'desc')
                 ->limit($limit)
                 ->get();
         }
 
-        $query = WafuJournal::query()->orderBy('id', 'desc');
+        $query = WafuJournal::query()->select($columns)->orderBy('id', 'desc');
         $prefix = static::sqlPrefixForCidr($target);
         if ($prefix !== null) {
             $query->where('ip', 'like', $prefix . '%');
@@ -884,21 +1111,36 @@ class WafuThreatIntelService
             ->get();
 
         $neighbors = [];
+        $neighborIps = [];
         foreach ($rows as $row) {
             $ip = (string) $row->ip;
             if ($ip === $excludeTarget || !WafuBlock::ipMatchesCidr($ip, $subnet)) {
                 continue;
             }
 
+            $neighborIps[] = $ip;
             $neighbors[] = [
                 'ip'           => $ip,
                 'events_count' => (int) $row->events_count,
                 'last_seen'    => (string) ($row->last_seen ?? ''),
                 'is_blocked'   => WafuBlock::isBlocked($ip),
+                'block_id'     => null,
             ];
 
             if (count($neighbors) >= $limit) {
                 break;
+            }
+        }
+
+        if (!empty($neighborIps) && static::blocksTableExists()) {
+            $blockIds = WafuBlock::query()
+                ->whereIn('ip', $neighborIps)
+                ->pluck('id', 'ip')
+                ->all();
+
+            foreach ($neighbors as $index => $neighbor) {
+                $ip = $neighbor['ip'];
+                $neighbors[$index]['block_id'] = isset($blockIds[$ip]) ? (int) $blockIds[$ip] : null;
             }
         }
 

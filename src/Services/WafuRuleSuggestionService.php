@@ -72,6 +72,9 @@ class WafuRuleSuggestionService
 
         $candidates = [];
 
+        // 0. Auto-resolve pending suggestions that are already satisfied or whitelisted.
+        static::resolveStalePendingSuggestions();
+
         // 1. Module & posture hardening suggestions.
         foreach (static::detectHardeningCandidates() as $candidate) {
             $candidates[] = $candidate;
@@ -80,6 +83,7 @@ class WafuRuleSuggestionService
         // 2. Event-based suggestions (URI probes, bad bot UAs, repeat offenders, subnet waves, threshold tuning).
         if (static::tableExists('wafu_events')) {
             $events = WafuEvent::query()
+                ->select(['id', 'ip', 'uri', 'module', 'blocked', 'user_agent', 'created_at'])
                 ->where('created_at', '>=', now()->subDays($days))
                 ->orderBy('id', 'desc')
                 ->limit(4000)
@@ -105,6 +109,8 @@ class WafuRuleSuggestionService
             }
         }
 
+        WafuService::forgetPostureCache();
+
         $totalPending = WafuRuleSuggestion::query()
             ->where('status', WafuRuleSuggestion::STATUS_PENDING)
             ->count();
@@ -115,6 +121,128 @@ class WafuRuleSuggestionService
             'auto_blocked_subnets' => $autoBlockedSubnets,
             'total_pending'        => $totalPending,
         ];
+    }
+
+    /**
+     * Auto-resolve pending suggestions that are already enforced or no longer applicable.
+     *
+     * @return int Number of resolved suggestions.
+     */
+    protected static function resolveStalePendingSuggestions(): int
+    {
+        $resolved = 0;
+        $customPrefixes = WafuService::getCustomUriDenyPrefixes();
+
+        $pending = WafuRuleSuggestion::query()
+            ->where('status', WafuRuleSuggestion::STATUS_PENDING)
+            ->get();
+
+        foreach ($pending as $suggestion) {
+            $value = trim((string) $suggestion->rule_value);
+            $module = (string) ($suggestion->module ?? '');
+            $markApplied = false;
+            $markDismissed = false;
+
+            switch ($suggestion->type) {
+                case WafuRuleSuggestion::TYPE_MODULE_HARDENING:
+                    if ($suggestion->target_key === 'enabled' && WafuService::isEnabled()) {
+                        $markApplied = true;
+                    } elseif ($suggestion->target_key === 'mode' && WafuService::getMode() === 'enforce') {
+                        $markApplied = true;
+                    } elseif ($suggestion->target_key === 'auto_block_enabled' && WafuService::isAutoBlockEnabled()) {
+                        $markApplied = true;
+                    } elseif ($module !== '' && in_array($module, WafuService::TOGGLEABLE_MODULES, true) && WafuService::isModuleEnabled($module)) {
+                        $markApplied = true;
+                    }
+                    break;
+
+                case WafuRuleSuggestion::TYPE_IP_BLOCK:
+                    if ($value !== '' && WafuService::isIpWhitelisted($value)) {
+                        $markDismissed = true;
+                    } elseif ($value !== '' && WafuBlock::isBlocked($value)) {
+                        $markApplied = true;
+                    }
+                    break;
+
+                case WafuRuleSuggestion::TYPE_CIDR_BLOCK:
+                    if ($value !== '' && WafuBlock::isBlocked($value)) {
+                        $markApplied = true;
+                    }
+                    break;
+
+                case WafuRuleSuggestion::TYPE_URI_DENY_PREFIX:
+                    if ($value !== '' && in_array($value, $customPrefixes, true)) {
+                        $markApplied = true;
+                    }
+                    break;
+
+                case WafuRuleSuggestion::TYPE_CUSTOM_PATTERN:
+                case WafuRuleSuggestion::TYPE_BAD_BOT_UA:
+                    $targetMod = $suggestion->type === WafuRuleSuggestion::TYPE_BAD_BOT_UA ? 'bad_bots' : $module;
+                    if ($value !== '' && $targetMod !== '' && in_array($value, WafuService::getCustomModulePatterns($targetMod), true)) {
+                        $markApplied = true;
+                    }
+                    break;
+            }
+
+            if ($markApplied) {
+                $suggestion->update([
+                    'status'     => WafuRuleSuggestion::STATUS_APPLIED,
+                    'applied_at' => now(),
+                ]);
+                $resolved++;
+            } elseif ($markDismissed) {
+                static::dismiss($suggestion);
+                $resolved++;
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * Bulk-apply high-confidence safe pending suggestions (excludes threshold tuning and false-positive reviews).
+     *
+     * @param int|null $adminId Admin user identifier.
+     *
+     * @return array{applied: int, skipped: int}
+     */
+    public static function applyHighConfidencePending(?int $adminId = null): array
+    {
+        $applied = 0;
+        $skipped = 0;
+
+        if (!static::tableExists('wafu_rule_suggestions')) {
+            return ['applied' => 0, 'skipped' => 0];
+        }
+
+        $safeTypes = [
+            WafuRuleSuggestion::TYPE_URI_DENY_PREFIX,
+            WafuRuleSuggestion::TYPE_BAD_BOT_UA,
+            WafuRuleSuggestion::TYPE_IP_BLOCK,
+            WafuRuleSuggestion::TYPE_CIDR_BLOCK,
+            WafuRuleSuggestion::TYPE_MODULE_HARDENING,
+        ];
+
+        $items = WafuRuleSuggestion::query()
+            ->where('status', WafuRuleSuggestion::STATUS_PENDING)
+            ->where('confidence', '>=', 85)
+            ->whereIn('type', $safeTypes)
+            ->orderByDesc('confidence')
+            ->get();
+
+        foreach ($items as $suggestion) {
+            $result = static::apply($suggestion, null, $adminId);
+            if (!empty($result['ok'])) {
+                $applied++;
+            } else {
+                $skipped++;
+            }
+        }
+
+        WafuService::forgetPostureCache();
+
+        return ['applied' => $applied, 'skipped' => $skipped];
     }
 
     /**
@@ -233,11 +361,22 @@ class WafuRuleSuggestionService
             return ['ok' => true, 'error' => null, 'matched_events' => 0, 'unique_ips' => 0, 'samples' => []];
         }
 
-        $events = WafuEvent::query()
-            ->where('created_at', '>=', now()->subDays(max(1, min(90, $days))))
-            ->orderBy('id', 'desc')
-            ->limit(2000)
-            ->get();
+        $since = now()->subDays(max(1, min(90, $days)));
+        if ($type === WafuRuleSuggestion::TYPE_CUSTOM_PATTERN) {
+            $events = WafuEvent::query()
+                ->select(['id', 'ip', 'method', 'uri', 'module', 'user_agent', 'reason', 'payload'])
+                ->where('created_at', '>=', $since)
+                ->orderBy('id', 'desc')
+                ->limit(1500)
+                ->cursor();
+        } else {
+            $events = WafuEvent::query()
+                ->select(['id', 'ip', 'method', 'uri', 'module', 'user_agent'])
+                ->where('created_at', '>=', $since)
+                ->orderBy('id', 'desc')
+                ->limit(2000)
+                ->get();
+        }
 
         $matched = 0;
         $ips = [];
@@ -531,6 +670,8 @@ class WafuRuleSuggestionService
             'status'       => WafuRuleSuggestion::STATUS_DISMISSED,
             'dismissed_at' => now(),
         ]);
+
+        WafuService::forgetPostureCache();
     }
 
     /**
@@ -548,6 +689,8 @@ class WafuRuleSuggestionService
             'applied_by'   => null,
             'dismissed_at' => null,
         ]);
+
+        WafuService::forgetPostureCache();
     }
 
     /**
@@ -787,18 +930,48 @@ class WafuRuleSuggestionService
     protected static function detectUriProbeCandidates($events): array
     {
         $existing = WafuService::getCustomUriDenyPrefixes();
+        $excluded = WafuService::getExcludedRoutes();
         $hits = [];
         $samples = [];
+        $emergingHits = [];
+        $emergingIps = [];
+        $emergingSamples = [];
+        $probeModules = ['not_found_abuse', 'uri_rules', 'lfi', 'path_traversal'];
 
         foreach ($events as $event) {
             $path = WafuThreatIntelService::extractPath((string) $event->uri);
+            $matchedKnown = false;
+
             foreach (self::KNOWN_PROBE_PREFIXES as $prefix) {
                 if (stripos($path, $prefix) === 0 && !in_array($prefix, $existing, true)) {
                     $hits[$prefix] = ($hits[$prefix] ?? 0) + 1;
                     $samples[$prefix][(string) $event->ip] = $path;
+                    $matchedKnown = true;
                     break;
                 }
             }
+
+            if ($matchedKnown || $path === '/' || !in_array((string) $event->module, $probeModules, true)) {
+                continue;
+            }
+
+            $segments = array_values(array_filter(explode('/', ltrim($path, '/')), static fn (string $s) => $s !== ''));
+            if (empty($segments)) {
+                continue;
+            }
+
+            $candidatePrefix = '/' . implode('/', array_slice($segments, 0, min(2, count($segments))));
+            if (
+                in_array($candidatePrefix, $existing, true)
+                || in_array($candidatePrefix, $excluded, true)
+                || in_array(ltrim($candidatePrefix, '/'), $excluded, true)
+            ) {
+                continue;
+            }
+
+            $emergingHits[$candidatePrefix] = ($emergingHits[$candidatePrefix] ?? 0) + 1;
+            $emergingIps[$candidatePrefix][(string) $event->ip] = true;
+            $emergingSamples[$candidatePrefix][(string) $event->ip] = $path;
         }
 
         $out = [];
@@ -819,6 +992,29 @@ class WafuRuleSuggestionService
                 'evidence'       => [
                     'unique_ips' => count($samples[$prefix] ?? []),
                     'samples'    => array_slice(array_values($samples[$prefix] ?? []), 0, 5),
+                ],
+            ];
+        }
+
+        foreach ($emergingHits as $prefix => $count) {
+            $uniqueIps = count($emergingIps[$prefix] ?? []);
+            if ($count < 5 || $uniqueIps < 3 || isset($hits[$prefix])) {
+                continue;
+            }
+            $out[] = [
+                'type'           => WafuRuleSuggestion::TYPE_URI_DENY_PREFIX,
+                'module'         => 'uri_rules',
+                'severity'       => $count >= 15 ? 'critical' : 'high',
+                'confidence'     => min(92, 62 + $count * 2 + $uniqueIps * 3),
+                'title'          => trans('lavero-admin-wafu::wafu.sug_uri_title', ['prefix' => $prefix]),
+                'rationale'      => trans('lavero-admin-wafu::wafu.sug_uri_rationale', ['count' => $count]),
+                'target_key'     => 'uri_rules_deny_prefix',
+                'rule_value'     => $prefix,
+                'evidence_count' => $count,
+                'evidence'       => [
+                    'unique_ips' => $uniqueIps,
+                    'emerging'   => true,
+                    'samples'    => array_slice(array_values($emergingSamples[$prefix] ?? []), 0, 5),
                 ],
             ];
         }
@@ -1159,6 +1355,15 @@ class WafuRuleSuggestionService
      */
     protected static function tableExists(string $defaultTable): bool
     {
-        return WafuService::tableExists($defaultTable . '_table', $defaultTable);
+        $configKey = match ($defaultTable) {
+            'wafu_events'           => 'events_table',
+            'wafu_journals'         => 'journals_table',
+            'wafu_blocks'           => 'blocks_table',
+            'wafu_settings'         => 'settings_table',
+            'wafu_rule_suggestions' => 'rule_suggestions_table',
+            default                 => $defaultTable . '_table',
+        };
+
+        return WafuService::tableExists($configKey, $defaultTable);
     }
 }

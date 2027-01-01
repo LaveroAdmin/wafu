@@ -73,11 +73,25 @@ class WafuBlockController extends Controller
             $dossier = WafuThreatIntelService::getBlockDossier($block);
             $suggestions = WafuRuleSuggestionService::generateSuggestionsForIp((string) $block->ip, $dossier);
             $isWhitelisted = !$dossier['is_cidr'] && WafuService::isIpWhitelisted((string) $block->ip);
+            $moduleLabels = [
+                'sql_injection'    => trans('lavero-admin-wafu::wafu.mod_sqli'),
+                'xss'              => trans('lavero-admin-wafu::wafu.mod_xss'),
+                'rce'              => trans('lavero-admin-wafu::wafu.mod_rce'),
+                'lfi'              => trans('lavero-admin-wafu::wafu.mod_lfi'),
+                'path_traversal'   => trans('lavero-admin-wafu::wafu.mod_traversal'),
+                'bad_bots'         => trans('lavero-admin-wafu::wafu.mod_bad_bots'),
+                'ip_blocklist'     => trans('lavero-admin-wafu::wafu.mod_ip_blocklist'),
+                'rate_limit'       => trans('lavero-admin-wafu::wafu.mod_rate_limit'),
+                'not_found_abuse'  => trans('lavero-admin-wafu::wafu.mod_not_found_abuse'),
+                'method_allowlist' => trans('lavero-admin-wafu::wafu.mod_method_allowlist'),
+                'uri_rules'        => trans('lavero-admin-wafu::wafu.mod_uri_rules'),
+                'access_log'       => trans('lavero-admin-wafu::wafu.journal_title'),
+            ];
 
             $content->title(trans('lavero-admin-wafu::wafu.block_dossier_title'));
             $content->description((string) $block->ip);
 
-            $html = view('lavero-admin-wafu::blocks.show', compact('block', 'dossier', 'suggestions', 'isWhitelisted'))->render();
+            $html = view('lavero-admin-wafu::blocks.show', compact('block', 'dossier', 'suggestions', 'isWhitelisted', 'moduleLabels'))->render();
             $content->body($html);
         });
     }

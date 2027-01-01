@@ -22,6 +22,15 @@ class WafuBlock extends Model
      */
     protected static array $ipDecisionCache = [];
 
+    /**
+     * Timestamp when the in-process blocked lookup cache was last populated.
+     *
+     * @var int
+     */
+    protected static int $blockedLookupLoadedAt = 0;
+
+    protected const BLOCKED_LOOKUP_TTL = 60;
+
     protected const IP_DECISION_CACHE_LIMIT = 500;
 
     protected $table = 'wafu_blocks';
@@ -53,11 +62,14 @@ class WafuBlock extends Model
     {
         static::$blockedLookup = null;
         static::$ipDecisionCache = [];
+        static::$blockedLookupLoadedAt = 0;
 
         try {
             Cache::forget('wafu_blocked_ips');
         } catch (\Throwable) {
         }
+
+        WafuService::forgetPostureCache();
     }
 
     /**
@@ -67,9 +79,12 @@ class WafuBlock extends Model
      */
     protected static function blockedLookup(): array
     {
-        if (static::$blockedLookup !== null) {
+        $now = time();
+        if (static::$blockedLookup !== null && ($now - static::$blockedLookupLoadedAt) < self::BLOCKED_LOOKUP_TTL) {
             return static::$blockedLookup;
         }
+
+        static::$ipDecisionCache = [];
 
         $blockedList = Cache::remember('wafu_blocked_ips', 300, function () {
             if (!WafuService::tableExists('blocks_table', 'wafu_blocks')) {
@@ -91,6 +106,8 @@ class WafuBlock extends Model
                 $exact[$rule] = true;
             }
         }
+
+        static::$blockedLookupLoadedAt = $now;
 
         return static::$blockedLookup = ['exact' => $exact, 'cidrs' => $cidrs];
     }

@@ -21,6 +21,7 @@ use Illuminate\Support\Str;
 use LaveroAdmin\Admin\Wafu\Jobs\LogWafuEventJob;
 use LaveroAdmin\Admin\Wafu\Models\WafuBlock;
 use LaveroAdmin\Admin\Wafu\Models\WafuEvent;
+use LaveroAdmin\Admin\Wafu\Models\WafuJournal;
 use LaveroAdmin\Admin\Wafu\Models\WafuSetting;
 use Symfony\Component\HttpFoundation\IpUtils;
 
@@ -75,6 +76,21 @@ class WafuService
         'uri_rules',
     ];
 
+    /**
+     * Packaged ruleset pattern set names keyed by module identifier.
+     *
+     * @var array<string, string>
+     */
+    public const BUILTIN_PATTERN_SETS = [
+        'sql_injection'  => 'sql_keywords',
+        'xss'            => 'xss_basic',
+        'rce'            => 'rce_signatures',
+        'lfi'            => 'lfi_files',
+        'path_traversal' => 'path_traversal',
+        'bad_bots'       => 'bad_bots_ua',
+        'uri_rules'      => 'uri_deny',
+    ];
+
     protected static ?string $cachedKernelHash = null;
     protected static ?Kernel $cachedKernel = null;
     protected static ?int $cachedKernelVersion = null;
@@ -106,6 +122,25 @@ class WafuService
     protected static ?array $loadedRuleset = null;
 
     protected static ?string $loadedRulesetSignature = null;
+
+    /**
+     * In-process memoized remote ruleset hash metadata.
+     *
+     * @var array<string, mixed>|null
+     */
+    protected static ?array $remoteRulesHashMemo = null;
+
+    /**
+     * Unix timestamp when remoteRulesHashMemo was last computed.
+     *
+     * @var int
+     */
+    protected static int $remoteRulesHashCheckedAt = 0;
+
+    /**
+     * Shared cache key storing the posture dashboard invalidation version.
+     */
+    public const POSTURE_CACHE_VERSION_KEY = 'wafu_posture_version';
     protected const INSPECTION_EXCLUDED_KEYS = [
         'password',
         'password_confirmation',
@@ -437,6 +472,365 @@ class WafuService
         return true;
     }
 
+    /**
+     * Resolve the packaged pattern set name for a module.
+     *
+     * @param string $module WAF module identifier.
+     *
+     * @return string|null
+     */
+    public static function getBuiltinPatternSet(string $module): ?string
+    {
+        return self::BUILTIN_PATTERN_SETS[$module] ?? null;
+    }
+
+    /**
+     * Read packaged built-in regex signatures for a module.
+     *
+     * @param string $module WAF module identifier.
+     *
+     * @return array<int, string>
+     */
+    public static function getBuiltinPatterns(string $module): array
+    {
+        $set = static::getBuiltinPatternSet($module);
+        if ($set === null) {
+            return [];
+        }
+
+        $ruleset = static::loadRuleset();
+        $candidates = $ruleset['config']['patterns'][$set] ?? config('wafu.patterns.' . $set, []);
+        $patterns = [];
+
+        foreach ((array) $candidates as $pattern) {
+            if (is_string($pattern) && $pattern !== '' && !in_array($pattern, $patterns, true)) {
+                $patterns[] = $pattern;
+            }
+        }
+
+        return $patterns;
+    }
+
+    /**
+     * Read packaged built-in URI deny prefixes.
+     *
+     * @return array<int, string>
+     */
+    public static function getBuiltinUriPrefixes(): array
+    {
+        $ruleset = static::loadRuleset();
+        $candidates = $ruleset['config']['modules']['uri_rules']['deny_prefix']
+            ?? config('wafu.modules.uri_rules.deny_prefix', []);
+        $prefixes = [];
+
+        foreach ((array) $candidates as $prefix) {
+            if (is_string($prefix) && $prefix !== '' && !in_array($prefix, $prefixes, true)) {
+                $prefixes[] = $prefix;
+            }
+        }
+
+        return $prefixes;
+    }
+
+    /**
+     * Read built-in overrides for a module and rule kind.
+     *
+     * Empty string values mark disabled signatures; non-empty values replace
+     * the original signature or prefix.
+     *
+     * @param string $module WAF module identifier.
+     * @param string $kind   Rule kind (`pattern` or `prefix`).
+     *
+     * @return array<string, string>
+     */
+    public static function getBuiltinOverrides(string $module, string $kind = 'pattern'): array
+    {
+        $key = static::getBuiltinOverrideSettingKey($module, $kind);
+        if ($key === null) {
+            return [];
+        }
+
+        $base = static::getBuiltinBaseList($module, $kind);
+        if (empty($base)) {
+            return [];
+        }
+
+        $raw = WafuSetting::get($key, []);
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $overrides = [];
+        foreach ($raw as $original => $replacement) {
+            $original = (string) $original;
+            if (!in_array($original, $base, true) || !is_string($replacement)) {
+                continue;
+            }
+            if ($replacement === '') {
+                $overrides[$original] = '';
+                continue;
+            }
+
+            $normalized = $kind === 'prefix'
+                ? static::normalizeUriPrefix($replacement)
+                : static::normalizeCustomPattern($replacement);
+            if ($normalized !== '') {
+                $overrides[$original] = $normalized;
+            }
+        }
+
+        return $overrides;
+    }
+
+    /**
+     * Build display states for built-in signatures of a module and rule kind.
+     *
+     * @param string $module WAF module identifier.
+     * @param string $kind   Rule kind (`pattern` or `prefix`).
+     *
+     * @return array<int, array{kind: string, original: string, effective: string, disabled: bool, modified: bool}>
+     */
+    public static function getBuiltinStates(string $module, string $kind = 'pattern'): array
+    {
+        $base = static::getBuiltinBaseList($module, $kind);
+        $overrides = static::getBuiltinOverrides($module, $kind);
+        $states = [];
+
+        foreach ($base as $original) {
+            $hasOverride = array_key_exists($original, $overrides);
+            $replacement = $hasOverride ? $overrides[$original] : null;
+            $disabled = $hasOverride && $replacement === '';
+            $effective = $disabled ? $original : ($hasOverride ? (string) $replacement : $original);
+
+            $states[] = [
+                'kind'      => $kind,
+                'original'  => $original,
+                'effective' => $effective,
+                'disabled'  => $disabled,
+                'modified'  => $hasOverride && !$disabled && $effective !== $original,
+            ];
+        }
+
+        return $states;
+    }
+
+    /**
+     * Build display states for all built-in signatures and prefixes of a module.
+     *
+     * @param string $module WAF module identifier.
+     *
+     * @return array<int, array{kind: string, original: string, effective: string, disabled: bool, modified: bool}>
+     */
+    public static function getBuiltinRuleStates(string $module): array
+    {
+        $states = [];
+        if ($module === 'uri_rules') {
+            $states = static::getBuiltinStates('uri_rules', 'prefix');
+        }
+        if (isset(self::BUILTIN_PATTERN_SETS[$module])) {
+            $states = array_merge($states, static::getBuiltinStates($module, 'pattern'));
+        }
+
+        return $states;
+    }
+
+    /**
+     * Set, disable, or restore a built-in signature override.
+     *
+     * @param string      $module      WAF module identifier.
+     * @param string      $kind        Rule kind (`pattern` or `prefix`).
+     * @param string      $original    Packaged signature or prefix to override.
+     * @param string|null $replacement Replacement value, empty string to disable, null to restore default.
+     *
+     * @return bool
+     */
+    public static function setBuiltinOverride(string $module, string $kind, string $original, ?string $replacement): bool
+    {
+        $key = static::getBuiltinOverrideSettingKey($module, $kind);
+        if ($key === null) {
+            return false;
+        }
+
+        $base = static::getBuiltinBaseList($module, $kind);
+        if (!in_array($original, $base, true)) {
+            return false;
+        }
+
+        $overrides = static::getBuiltinOverrides($module, $kind);
+        if ($replacement === null) {
+            unset($overrides[$original]);
+        } else {
+            $trimmed = trim($replacement);
+            if ($trimmed === '') {
+                $overrides[$original] = '';
+            } else {
+                $normalized = $kind === 'prefix'
+                    ? static::normalizeUriPrefix($trimmed)
+                    : static::normalizeCustomPattern($trimmed);
+                if ($normalized === '') {
+                    return false;
+                }
+                if ($normalized === $original) {
+                    unset($overrides[$original]);
+                } else {
+                    $overrides[$original] = $normalized;
+                }
+            }
+        }
+
+        $clean = [];
+        foreach ($base as $item) {
+            if (array_key_exists($item, $overrides)) {
+                $clean[$item] = $overrides[$item];
+            }
+        }
+
+        WafuSetting::set($key, $clean);
+        static::forgetKernel();
+
+        return true;
+    }
+
+    /**
+     * Restore all built-in signatures of a module and rule kind to their defaults.
+     *
+     * @param string $module WAF module identifier.
+     * @param string $kind   Rule kind (`pattern` or `prefix`).
+     *
+     * @return bool
+     */
+    public static function resetBuiltinOverrides(string $module, string $kind = 'pattern'): bool
+    {
+        $key = static::getBuiltinOverrideSettingKey($module, $kind);
+        if ($key === null) {
+            return false;
+        }
+
+        WafuSetting::set($key, []);
+        static::forgetKernel();
+
+        return true;
+    }
+
+    /**
+     * Apply built-in pattern overrides to the runtime pattern sets.
+     *
+     * @param array<string, mixed> $patternSets Runtime pattern sets.
+     *
+     * @return array<string, mixed>
+     */
+    protected static function applyBuiltinPatternOverrides(array $patternSets): array
+    {
+        foreach (self::BUILTIN_PATTERN_SETS as $module => $set) {
+            if (!isset($patternSets[$set]) || !is_array($patternSets[$set])) {
+                continue;
+            }
+
+            $overrides = static::getBuiltinOverrides($module, 'pattern');
+            if (empty($overrides)) {
+                continue;
+            }
+
+            $effective = [];
+            foreach ($patternSets[$set] as $pattern) {
+                if (!is_string($pattern) || $pattern === '') {
+                    continue;
+                }
+                if (array_key_exists($pattern, $overrides)) {
+                    if ($overrides[$pattern] === '') {
+                        continue;
+                    }
+                    $effective[] = $overrides[$pattern];
+                    continue;
+                }
+                $effective[] = $pattern;
+            }
+            $patternSets[$set] = array_values(array_unique($effective));
+        }
+
+        return $patternSets;
+    }
+
+    /**
+     * Apply built-in URI deny prefix overrides.
+     *
+     * @param array<int, mixed> $prefixes Runtime URI deny prefixes.
+     *
+     * @return array<int, string>
+     */
+    protected static function applyBuiltinPrefixOverrides(array $prefixes): array
+    {
+        $overrides = static::getBuiltinOverrides('uri_rules', 'prefix');
+        if (empty($overrides)) {
+            $available = [];
+            foreach ($prefixes as $prefix) {
+                if (is_string($prefix) && $prefix !== '') {
+                    $available[] = $prefix;
+                }
+            }
+
+            return array_values(array_unique($available));
+        }
+
+        $effective = [];
+        foreach ($prefixes as $prefix) {
+            if (!is_string($prefix) || $prefix === '') {
+                continue;
+            }
+            if (array_key_exists($prefix, $overrides)) {
+                if ($overrides[$prefix] === '') {
+                    continue;
+                }
+                $effective[] = $overrides[$prefix];
+                continue;
+            }
+            $effective[] = $prefix;
+        }
+
+        return array_values(array_unique($effective));
+    }
+
+    /**
+     * Resolve the override setting key and validate module/kind combination.
+     *
+     * @param string $module WAF module identifier.
+     * @param string $kind   Rule kind (`pattern` or `prefix`).
+     *
+     * @return string|null
+     */
+    protected static function getBuiltinOverrideSettingKey(string $module, string $kind): ?string
+    {
+        if ($kind === 'prefix') {
+            return $module === 'uri_rules' ? 'mod_uri_rules_builtin_prefix_overrides' : null;
+        }
+        if ($kind !== 'pattern' || !isset(self::BUILTIN_PATTERN_SETS[$module])) {
+            return null;
+        }
+
+        return "mod_{$module}_builtin_overrides";
+    }
+
+    /**
+     * Read packaged base signatures or prefixes for a module and rule kind.
+     *
+     * @param string $module WAF module identifier.
+     * @param string $kind   Rule kind (`pattern` or `prefix`).
+     *
+     * @return array<int, string>
+     */
+    protected static function getBuiltinBaseList(string $module, string $kind): array
+    {
+        if ($kind === 'prefix') {
+            return $module === 'uri_rules' ? static::getBuiltinUriPrefixes() : [];
+        }
+
+        return static::getBuiltinPatterns($module);
+    }
+
     public static function isModuleEnabled(string $module): bool
     {
         $module = trim($module);
@@ -595,6 +989,16 @@ class WafuService
             static fn ($module) => is_string($module) && static::isModuleEnabled($module)
         ));
 
+        $patternSets = (array) ($config['patterns'] ?? []);
+        foreach (self::BUILTIN_PATTERN_SETS as $overrideMod => $set) {
+            if (!empty(static::getBuiltinOverrides($overrideMod, 'pattern')) && empty($patternSets[$set])) {
+                $patternSets[$set] = static::getBuiltinPatterns($overrideMod);
+            }
+        }
+        if (!empty($patternSets)) {
+            $config['patterns'] = static::applyBuiltinPatternOverrides($patternSets);
+        }
+
         $modules = (array) ($config['modules'] ?? []);
 
         foreach (['sql_injection', 'xss', 'rce', 'lfi', 'path_traversal', 'bad_bots'] as $mod) {
@@ -649,13 +1053,20 @@ class WafuService
         }
 
         if (isset($modules['uri_rules']) && is_array($modules['uri_rules'])) {
+            $existingPrefixes = (array) ($modules['uri_rules']['deny_prefix'] ?? []);
+            if (empty($existingPrefixes) && !empty(static::getBuiltinOverrides('uri_rules', 'prefix'))) {
+                $existingPrefixes = static::getBuiltinUriPrefixes();
+            }
+            $existingPrefixes = static::applyBuiltinPrefixOverrides($existingPrefixes);
+
             $customPrefixes = static::getCustomUriDenyPrefixes();
             if (!empty($customPrefixes)) {
-                $existingPrefixes = (array) ($modules['uri_rules']['deny_prefix'] ?? []);
-                $modules['uri_rules']['deny_prefix'] = array_values(array_unique(array_merge($existingPrefixes, $customPrefixes)));
+                $existingPrefixes = array_values(array_unique(array_merge($existingPrefixes, $customPrefixes)));
             }
+            $modules['uri_rules']['deny_prefix'] = $existingPrefixes;
 
-            $patternSets = (array) ($config['patterns'] ?? []);
+            $overriddenPatternSets = (array) ($config['patterns'] ?? []);
+            $uriPatternOverrides = static::getBuiltinOverrides('uri_rules', 'pattern');
             $denyRegex = [];
             foreach ((array) ($modules['uri_rules']['deny_regex'] ?? []) as $item) {
                 if (!is_string($item) || $item === '') {
@@ -663,10 +1074,16 @@ class WafuService
                 }
                 $first = $item[0];
                 if ($first === '/' || $first === '#') {
+                    if (array_key_exists($item, $uriPatternOverrides)) {
+                        if ($uriPatternOverrides[$item] !== '') {
+                            $denyRegex[] = $uriPatternOverrides[$item];
+                        }
+                        continue;
+                    }
                     $denyRegex[] = $item;
                     continue;
                 }
-                foreach ((array) ($patternSets[$item] ?? []) as $setPattern) {
+                foreach ((array) ($overriddenPatternSets[$item] ?? []) as $setPattern) {
                     if (is_string($setPattern) && $setPattern !== '') {
                         $denyRegex[] = $setPattern;
                     }
@@ -915,8 +1332,107 @@ class WafuService
         static::$cachedKernelFallbackId = null;
         static::$cachedRuntimeConfig = null;
         static::$cachedRuntimeConfigVersion = null;
+        static::$remoteRulesHashMemo = null;
+        static::$remoteRulesHashCheckedAt = 0;
         static::$memo = [];
         static::$memoVersion = WafuSetting::version();
+        static::forgetPostureCache();
+    }
+
+    /**
+     * Get the current shared posture cache revision number.
+     *
+     * @return int
+     */
+    public static function postureCacheVersion(): int
+    {
+        try {
+            $value = Cache::get(self::POSTURE_CACHE_VERSION_KEY);
+
+            return is_numeric($value) ? max(1, (int) $value) : 1;
+        } catch (\Throwable) {
+            return 1;
+        }
+    }
+
+    /**
+     * Bump the shared posture cache revision so Security Center metrics refresh.
+     *
+     * @return void
+     */
+    public static function forgetPostureCache(): void
+    {
+        try {
+            $next = static::postureCacheVersion() + 1;
+            Cache::forever(self::POSTURE_CACHE_VERSION_KEY, $next);
+        } catch (\Throwable) {
+        }
+    }
+
+    /**
+     * Delete WAFU events and attacker journal entries older than the given day counts in chunks.
+     *
+     * @param int $eventDays   Retention days for wafu_events (0 disables event pruning).
+     * @param int $journalDays Retention days for wafu_journals (0 disables journal pruning).
+     *
+     * @return array{events: int, journals: int}
+     */
+    public static function pruneOldRecords(int $eventDays, int $journalDays = 0): array
+    {
+        $deletedEvents = 0;
+        $deletedJournals = 0;
+
+        if ($eventDays > 0 && static::tableExists('events_table', 'wafu_events')) {
+            $cutoff = now()->subDays($eventDays);
+            $deletedEvents = static::pruneModelInChunks(WafuEvent::class, $cutoff);
+        }
+
+        if ($journalDays > 0 && static::tableExists('journals_table', 'wafu_journals')) {
+            $cutoff = now()->subDays($journalDays);
+            $deletedJournals = static::pruneModelInChunks(WafuJournal::class, $cutoff);
+        }
+
+        if ($deletedEvents > 0 || $deletedJournals > 0) {
+            static::forgetPostureCache();
+        }
+
+        return [
+            'events'   => $deletedEvents,
+            'journals' => $deletedJournals,
+        ];
+    }
+
+    /**
+     * Delete rows older than a cutoff timestamp in 1000-row batches to avoid long table locks.
+     *
+     * @param class-string       $modelClass Eloquent model class.
+     * @param \DateTimeInterface $cutoff     Exclusive upper bound for `created_at`.
+     *
+     * @return int
+     */
+    protected static function pruneModelInChunks(string $modelClass, \DateTimeInterface $cutoff): int
+    {
+        $total = 0;
+
+        try {
+            do {
+                $ids = $modelClass::query()
+                    ->where('created_at', '<', $cutoff)
+                    ->orderBy('id')
+                    ->limit(1000)
+                    ->pluck('id');
+
+                if ($ids->isEmpty()) {
+                    break;
+                }
+
+                $deleted = (int) $modelClass::query()->whereIn('id', $ids->all())->delete();
+                $total += $deleted;
+            } while ($deleted >= 1000);
+        } catch (\Throwable) {
+        }
+
+        return $total;
     }
 
     /**
@@ -1044,6 +1560,11 @@ class WafuService
      */
     protected static function remoteRulesHash(array $remote): array
     {
+        $now = time();
+        if (static::$remoteRulesHashMemo !== null && ($now - static::$remoteRulesHashCheckedAt) < 30) {
+            return static::$remoteRulesHashMemo;
+        }
+
         $enabled = !empty($remote['enabled']);
         $dir = (string) ($remote['cache_dir'] ?? (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wafu-cache'));
         $file = (string) ($remote['cache_file'] ?? 'ruleset.json');
@@ -1062,7 +1583,9 @@ class WafuService
             })
             : ['fetched_at' => 0, 'etag' => ''];
 
-        return [
+        static::$remoteRulesHashCheckedAt = $now;
+
+        return static::$remoteRulesHashMemo = [
             'enabled'            => $enabled,
             'endpoint'           => (string) ($remote['endpoint'] ?? ''),
             'merge_strategy'     => (string) ($remote['merge_strategy'] ?? ''),
@@ -1144,6 +1667,11 @@ class WafuService
     {
         $remote = (string) ($server['REMOTE_ADDR'] ?? '');
 
+        $trustForwarded = static::toBool(WafuSetting::get('trust_forwarded_headers', config('wafu.trust_forwarded_headers', false)));
+        if (!$trustForwarded || empty($headers['x-forwarded-for']) || empty(static::getTrustedProxies())) {
+            return $remote;
+        }
+
         if (!class_exists(Context::class)) {
             return $remote;
         }
@@ -1156,7 +1684,7 @@ class WafuService
                 [],
                 $headers,
                 static::getTrustedProxies(),
-                static::toBool(WafuSetting::get('trust_forwarded_headers', config('wafu.trust_forwarded_headers', false)))
+                true
             );
             $ip = $context->getIp();
 
@@ -1172,6 +1700,12 @@ class WafuService
     public static function buildInspectedBody(Request $request, ?Kernel $kernel): array
     {
         $fields = $request->request->all();
+        $files = $request->files->all();
+        $raw = $request->getContent();
+
+        if ($fields === [] && $files === [] && $raw === '') {
+            return [];
+        }
 
         if (class_exists(RequestBody::class)) {
             $maxDepth = self::INSPECTION_DEFAULTS['max_depth'];
@@ -1181,9 +1715,9 @@ class WafuService
 
             $fields = RequestBody::build(
                 $fields,
-                $request->getContent(),
+                $raw,
                 $request->headers->get('Content-Type'),
-                RequestBody::collectFileNames($request->files->all()),
+                $files !== [] ? RequestBody::collectFileNames($files) : [],
                 $maxDepth
             );
         }
@@ -1199,34 +1733,40 @@ class WafuService
 
         $version = WafuSetting::version();
         $fallbackId = $fallback !== null ? spl_object_id($fallback) : null;
+        $remoteEnabled = static::isRemoteRulesEnabled();
         if (
             static::$cachedKernel !== null
             && static::$cachedKernelVersion === $version
             && static::$cachedKernelFallbackId === $fallbackId
-            && !static::isRemoteRulesEnabled()
+            && !$remoteEnabled
         ) {
             return static::$cachedKernel;
         }
 
         $baseConfig = $fallback !== null ? $fallback->getConfig() : null;
         $runtimeConfig = static::buildRuntimeConfig($baseConfig);
-        $hash = md5(json_encode([
-            'enabled'                 => $runtimeConfig['enabled'],
-            'mode'                    => $runtimeConfig['mode'],
-            'trust_forwarded_headers' => $runtimeConfig['trust_forwarded_headers'],
-            'trusted_proxies'         => $runtimeConfig['trusted_proxies'],
-            'pipeline'                => $runtimeConfig['pipeline'],
-            'modules'                 => $runtimeConfig['modules'],
-            'inspection'              => $runtimeConfig['inspection'] ?? [],
-            'access_log'              => $runtimeConfig['access_log'] ?? [],
-            'remote_rules'            => static::remoteRulesHash((array) ($runtimeConfig['remote_rules'] ?? [])),
-        ]));
 
-        if (static::$cachedKernel !== null && static::$cachedKernelHash === $hash) {
-            static::$cachedKernelVersion = $version;
-            static::$cachedKernelFallbackId = $fallbackId;
+        if (static::$cachedKernel !== null && $remoteEnabled) {
+            $hash = md5(json_encode([
+                'enabled'                 => $runtimeConfig['enabled'],
+                'mode'                    => $runtimeConfig['mode'],
+                'trust_forwarded_headers' => $runtimeConfig['trust_forwarded_headers'],
+                'trusted_proxies'         => $runtimeConfig['trusted_proxies'],
+                'pipeline'                => $runtimeConfig['pipeline'],
+                'modules'                 => $runtimeConfig['modules'],
+                'inspection'              => $runtimeConfig['inspection'] ?? [],
+                'access_log'              => $runtimeConfig['access_log'] ?? [],
+                'remote_rules'            => static::remoteRulesHash((array) ($runtimeConfig['remote_rules'] ?? [])),
+            ]));
 
-            return static::$cachedKernel;
+            if (static::$cachedKernelHash === $hash) {
+                static::$cachedKernelVersion = $version;
+                static::$cachedKernelFallbackId = $fallbackId;
+
+                return static::$cachedKernel;
+            }
+        } else {
+            $hash = null;
         }
 
         try {
@@ -1414,27 +1954,97 @@ class WafuService
     }
 
     /**
+     * Build a memoized lookup map of lowercase field names excluded from inspection.
+     *
+     * @return array<string, bool>
+     */
+    protected static function getIgnoredFieldsLookup(): array
+    {
+        return static::memo('ignored_fields_lookup', static function (): array {
+            $dbIgnored = static::parseList((string) WafuSetting::get('ignored_fields', ''));
+            $all = array_merge(self::INSPECTION_EXCLUDED_KEYS, (array) config('wafu.ignored_fields', []), $dbIgnored);
+            $lookup = [];
+            foreach ($all as $field) {
+                if (is_string($field) && $field !== '') {
+                    $lookup[strtolower($field)] = true;
+                }
+            }
+
+            return $lookup;
+        });
+    }
+
+    /**
+     * Build a memoized lookup list of lowercase sensitive log field names.
+     *
+     * @return array<int, string>
+     */
+    protected static function getSensitiveFieldsList(): array
+    {
+        return static::memo('sensitive_fields_list', static function (): array {
+            $dbSensitive = static::parseList((string) WafuSetting::get('sensitive_fields', ''));
+            $all = array_merge((array) config('wafu.sensitive_fields', []), $dbSensitive);
+            $list = [];
+            foreach ($all as $field) {
+                if (is_string($field) && $field !== '') {
+                    $list[] = strtolower($field);
+                }
+            }
+
+            return array_values(array_unique($list));
+        });
+    }
+
+    /**
+     * Build a memoized lookup map of lowercase sensitive log field names.
+     *
+     * @return array<string, bool>
+     */
+    protected static function getSensitiveFieldsLookup(): array
+    {
+        return static::memo('sensitive_fields_lookup', static function (): array {
+            $lookup = [];
+            foreach (static::getSensitiveFieldsList() as $field) {
+                $lookup[$field] = true;
+            }
+
+            return $lookup;
+        });
+    }
+
+    /**
      * Strip CSRF tokens and explicitly configured ignored fields before WAFU Kernel inspection.
      * Avoids blanket substring exclusions on `password` across all routes so attackers cannot
      * bypass WAF inspection by naming arbitrary parameters `*password*`.
      */
     public static function stripSensitiveForInspection(array $data): array
     {
-        $dbIgnored = static::parseList((string) WafuSetting::get('ignored_fields', ''));
-        $custom = array_map('strtolower', array_merge((array) config('wafu.ignored_fields', []), $dbIgnored));
+        if ($data === []) {
+            return [];
+        }
+
+        return static::stripSensitiveRecursive($data, static::getIgnoredFieldsLookup());
+    }
+
+    /**
+     * Recursively strip excluded keys using a precomputed lowercase lookup map.
+     *
+     * @param array<mixed>        $data   Input array.
+     * @param array<string, bool> $lookup Lowercase excluded key map.
+     *
+     * @return array<mixed>
+     */
+    protected static function stripSensitiveRecursive(array $data, array $lookup): array
+    {
         $result = [];
 
         foreach ($data as $key => $value) {
             $lowerKey = strtolower((string) $key);
-
-            if (
-                in_array($lowerKey, self::INSPECTION_EXCLUDED_KEYS, true)
-                || in_array($lowerKey, $custom, true)
-            ) {
+            if (isset($lookup[$lowerKey])) {
                 continue;
             }
 
-            $result[$key] = is_array($value) ? static::stripSensitiveForInspection($value) : $value;
+            $result[$key] = is_array($value) ? static::stripSensitiveRecursive($value, $lookup) : $value;
         }
 
         return $result;
@@ -1445,24 +2055,40 @@ class WafuService
      */
     public static function sanitizePayload(array $payload): array
     {
-        $dbSensitive = static::parseList((string) WafuSetting::get('sensitive_fields', ''));
-        $custom = array_map('strtolower', array_merge((array) config('wafu.sensitive_fields', []), $dbSensitive));
+        if ($payload === []) {
+            return [];
+        }
+
+        $custom = static::getSensitiveFieldsList();
 
         if (class_exists(\LaveroAdmin\Admin\Support\SensitiveDataRedactor::class)) {
             return \LaveroAdmin\Admin\Support\SensitiveDataRedactor::redactArray($payload, $custom);
         }
 
+        return static::sanitizePayloadRecursive($payload, static::getSensitiveFieldsLookup());
+    }
+
+    /**
+     * Recursively redact sensitive keys using a precomputed lowercase lookup map.
+     *
+     * @param array<mixed>        $payload Input payload.
+     * @param array<string, bool> $lookup  Lowercase custom sensitive key map.
+     *
+     * @return array<mixed>
+     */
+    protected static function sanitizePayloadRecursive(array $payload, array $lookup): array
+    {
         $result = [];
 
         foreach ($payload as $key => $value) {
             $lowerKey = strtolower((string) $key);
 
-            if (static::isSensitiveLogKey($lowerKey, $custom)) {
+            if (static::isSensitiveLogKey($lowerKey, $lookup)) {
                 $result[$key] = '[REDACTED]';
                 continue;
             }
 
-            $result[$key] = is_array($value) ? static::sanitizePayload($value) : $value;
+            $result[$key] = is_array($value) ? static::sanitizePayloadRecursive($value, $lookup) : $value;
         }
 
         return $result;
@@ -1489,9 +2115,17 @@ class WafuService
         return Str::snake($short);
     }
 
-    protected static function isSensitiveLogKey(string $lowerKey, array $custom): bool
+    /**
+     * Check whether a lowercase key name should be redacted in logs.
+     *
+     * @param string              $lowerKey Lowercase field name.
+     * @param array<string, bool> $lookup   Custom sensitive field lookup map.
+     *
+     * @return bool
+     */
+    protected static function isSensitiveLogKey(string $lowerKey, array $lookup): bool
     {
-        if (in_array($lowerKey, $custom, true)) {
+        if (isset($lookup[$lowerKey])) {
             return true;
         }
 

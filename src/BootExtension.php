@@ -23,6 +23,7 @@ trait BootExtension
             $router->get('wafu/center', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@index')->name('wafu.center');
             $router->post('wafu/center/analyze', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@analyze')->name('wafu.center.analyze');
             $router->post('wafu/center/predictive/toggle', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@togglePredictive')->name('wafu.center.predictive.toggle');
+            $router->post('wafu/center/suggestions/apply-safe', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@applySafeSuggestions')->name('wafu.center.suggestions.apply_safe');
             $router->post('wafu/center/suggestions/{id}/apply', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@applySuggestion')->name('wafu.center.suggestion.apply');
             $router->post('wafu/center/suggestions/{id}/dismiss', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@dismissSuggestion')->name('wafu.center.suggestion.dismiss');
             $router->post('wafu/center/suggestions/{id}/status', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@updateSuggestionStatus')->name('wafu.center.suggestion.status');
@@ -31,6 +32,8 @@ trait BootExtension
             $router->post('wafu/center/rules', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@storeCustomRule')->name('wafu.center.rules.store');
             $router->post('wafu/center/rules/update', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@updateCustomRule')->name('wafu.center.rules.update');
             $router->post('wafu/center/rules/delete', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@deleteCustomRule')->name('wafu.center.rules.delete');
+            $router->post('wafu/center/builtin/override', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@saveBuiltinOverride')->name('wafu.center.builtin.override');
+            $router->post('wafu/center/builtin/reset', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@resetBuiltinOverrides')->name('wafu.center.builtin.reset');
             $router->post('wafu/center/modules/config', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@saveModuleRuleConfig')->name('wafu.center.module.config');
             $router->post('wafu/center/remote/refresh', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@refreshRemoteRules')->name('wafu.center.remote.refresh');
             $router->post('wafu/center/subnet/block', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@blockSubnet')->name('wafu.center.subnet.block');
