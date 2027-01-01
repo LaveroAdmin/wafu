@@ -33,6 +33,17 @@ php artisan admin:import wafu
 - Granular WAF firewall configuration
 - Asynchronous logging via Laravel queues
 
+## Publishing
+
+Publish extension resources safely for customization:
+
+```bash
+php artisan admin:publish wafu
+php artisan vendor:publish --tag=lavero-admin-wafu-views
+php artisan vendor:publish --tag=lavero-admin-wafu-lang
+php artisan vendor:publish --tag=lavero-admin-wafu-migrations
+```
+
 ## License
 
 The MIT License (MIT).
