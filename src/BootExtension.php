@@ -39,6 +39,7 @@ trait BootExtension
             $router->post('wafu/center/subnet/block', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSecurityCenterController@blockSubnet')->name('wafu.center.subnet.block');
             $router->resource('wafu/events', 'LaveroAdmin\Admin\Wafu\Controllers\WafuEventController', ['as' => 'wafu']);
             $router->resource('wafu/journal', 'LaveroAdmin\Admin\Wafu\Controllers\WafuJournalController', ['as' => 'wafu']);
+            $router->post('wafu/blocks/{id}/reason', 'LaveroAdmin\Admin\Wafu\Controllers\WafuBlockController@updateReason')->name('wafu.blocks.reason');
             $router->resource('wafu/blocks', 'LaveroAdmin\Admin\Wafu\Controllers\WafuBlockController', ['as' => 'wafu']);
             $router->get('wafu/settings', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSettingsController@index')->name('wafu.settings');
             $router->post('wafu/settings', 'LaveroAdmin\Admin\Wafu\Controllers\WafuSettingsController@save')->name('wafu.settings.save');

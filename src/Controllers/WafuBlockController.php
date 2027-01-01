@@ -2,6 +2,8 @@
 
 namespace LaveroAdmin\Admin\Wafu\Controllers;
 
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use LaveroAdmin\Admin\Facades\Admin;
 use LaveroAdmin\Admin\Form;
@@ -94,6 +96,25 @@ class WafuBlockController extends Controller
             $html = view('lavero-admin-wafu::blocks.show', compact('block', 'dossier', 'suggestions', 'isWhitelisted', 'moduleLabels'))->render();
             $content->body($html);
         });
+    }
+
+    /**
+     * Update the investigation reason note for a block rule inline from the dossier.
+     *
+     * @param Request $request Current HTTP request.
+     * @param mixed   $id      Block rule identifier.
+     *
+     * @return RedirectResponse
+     */
+    public function updateReason(Request $request, mixed $id): RedirectResponse
+    {
+        $block = WafuBlock::findOrFail($id);
+        $reason = mb_substr(trim((string) $request->input('reason', '')), 0, 255);
+        $block->update(['reason' => $reason !== '' ? $reason : null]);
+
+        admin_toastr(trans('lavero-admin-wafu::wafu.reason_updated_msg'), 'success');
+
+        return back();
     }
 
     public function create(): Content

@@ -103,8 +103,17 @@ class WafuThreatIntelService
         'libwww-perl',
         'okhttp',
         'scrapy',
+        'scraper',
+        'research',
         'phantomjs',
         'headlesschrome',
+        'bytespider',
+        'petalbot',
+        'ahrefsbot',
+        'semrushbot',
+        'mj12bot',
+        'dotbot',
+        'barkrowler',
     ];
 
     /**
@@ -204,28 +213,106 @@ class WafuThreatIntelService
 
         $userAgents = [];
         foreach (array_slice($userAgentsMap, 0, 8, true) as $ua => $count) {
+            $rawUa = $ua === '(empty)' ? '' : $ua;
+            $classification = static::classifyUserAgent($rawUa);
             $userAgents[] = [
                 'value'          => $ua,
                 'count'          => $count,
-                'classification' => static::classifyUserAgent($ua === '(empty)' ? '' : $ua),
+                'classification' => $classification,
+                'block_token'    => static::extractUaBlockToken($rawUa, $classification),
             ];
         }
 
         $subnet = $isCidr ? $target : static::subnetForIp($target);
         $subnetNeighbors = $subnet !== null ? static::loadSubnetNeighbors($subnet, $target, 15) : [];
 
+        $hasPreExploit = static::hasReconToExploitSequence($events);
         $risk = static::calculateRiskScore(
             modulesMap: $modulesMap,
             totalEvents: $totalEvents,
             journalCount: $journalCount,
             userAgents: $userAgents,
             neighborCount: count($subnetNeighbors),
-            hasPreExploitSequence: static::hasReconToExploitSequence($events)
+            hasPreExploitSequence: $hasPreExploit
         );
 
         $isAutoBlock = str_starts_with((string) $block->reason, 'Auto-blocked:');
         $durationText = static::formatDuration($block->blocked_at, $block->unblocked_at);
+        $activeSpan = static::formatDuration($firstSeen, $lastSeen);
         $activityBuckets = static::buildActivityBuckets($events, $firstSeen, $lastSeen);
+        $peakBurst5m = static::detectFiveMinuteBurst($events->all());
+
+        $postBlockEvents = 0;
+        if ($block->blocked_at !== null) {
+            $blockedTs = $block->blocked_at->getTimestamp();
+            foreach ($events as $event) {
+                if ($event->created_at !== null && $event->created_at->getTimestamp() > $blockedTs) {
+                    $postBlockEvents++;
+                }
+            }
+        }
+
+        $eventsExact = $totalEvents;
+        $journalsExact = $journalCount;
+        if (!$isCidr) {
+            if (static::eventsTableExists()) {
+                $eventsExact = max($totalEvents, (int) WafuEvent::query()->where('ip', $target)->count());
+            }
+            if (static::journalsTableExists()) {
+                $journalsExact = max($journalCount, (int) WafuJournal::query()->where('ip', $target)->count());
+            }
+        }
+
+        $network = static::buildNetworkInfo($block, $target, $isCidr, $subnet);
+        $verdict = static::buildVerdict($events, $modulesMap, $userAgents, $hasPreExploit, $peakBurst5m);
+        $evidenceSamples = static::loadEvidenceSamples($events);
+
+        $exportReport = [
+            'generated_at' => now()->toIso8601String(),
+            'block_id'     => (int) $block->id,
+            'target'       => $target,
+            'is_blocked'   => (bool) $block->is_blocked,
+            'reason'       => (string) ($block->reason ?? ''),
+            'blocked_at'   => $block->blocked_at?->toIso8601String(),
+            'unblocked_at' => $block->unblocked_at?->toIso8601String(),
+            'duration'     => $durationText,
+            'verdict'      => $verdict['key'],
+            'risk'         => [
+                'score'   => $risk['score'],
+                'level'   => $risk['level'],
+                'factors' => $risk['factors'],
+            ],
+            'network'      => [
+                'ip_version' => $network['ip_version'],
+                'scope'      => $network['scope'],
+                'subnet'     => $subnet,
+                'cidr_hosts' => $network['cidr_hosts'],
+            ],
+            'totals'       => [
+                'events'          => $eventsExact,
+                'events_sampled'  => $totalEvents,
+                'blocked'         => $blockedCount,
+                'report'          => $reportCount,
+                'post_block'      => $postBlockEvents,
+                'journals'        => $journalsExact,
+                'unique_uris'     => count($urisMap),
+                'unique_modules'  => count($modulesMap),
+                'unique_ips'      => count($uniqueIps),
+                'peak_burst_5m'   => $peakBurst5m,
+            ],
+            'vectors'          => $vectors,
+            'top_uris'         => $topUris,
+            'user_agents'      => array_map(static fn (array $item): array => [
+                'value' => $item['value'],
+                'count' => $item['count'],
+                'type'  => $item['classification']['type'] ?? 'unknown',
+            ], $userAgents),
+            'subnet_neighbors' => array_map(static fn (array $n): array => [
+                'ip'         => $n['ip'],
+                'events'     => $n['events_count'],
+                'is_blocked' => $n['is_blocked'],
+            ], $subnetNeighbors),
+        ];
 
         return [
             'target'           => $target,
@@ -235,12 +322,19 @@ class WafuThreatIntelService
             'subnet'           => $subnet,
             'subnet_is_public' => $subnet !== null && static::isPublicCidr($subnet),
             'duration'         => $durationText,
+            'active_span'      => $activeSpan,
+            'peak_burst_5m'    => $peakBurst5m,
+            'post_block_events' => $postBlockEvents,
+            'network'          => $network,
+            'verdict'          => $verdict,
             'risk'             => $risk,
             'totals'           => [
-                'events'         => $totalEvents,
+                'events'         => $eventsExact,
+                'events_sampled' => $totalEvents,
                 'blocked'        => $blockedCount,
                 'report'         => $reportCount,
-                'journals'       => $journalCount,
+                'journals'       => $journalsExact,
+                'journals_sampled' => $journalCount,
                 'unique_uris'    => count($urisMap),
                 'unique_modules' => count($modulesMap),
                 'unique_ips'     => count($uniqueIps),
@@ -255,6 +349,8 @@ class WafuThreatIntelService
             'user_agents'      => $userAgents,
             'top_reasons'      => array_slice($reasonsMap, 0, 8, true),
             'subnet_neighbors' => $subnetNeighbors,
+            'evidence_samples' => $evidenceSamples,
+            'export_report'    => $exportReport,
             'events'           => $events->take(50)->values(),
             'journals'         => $journals->take(50)->values(),
         ];
@@ -629,7 +725,7 @@ class WafuThreatIntelService
     /**
      * Find the maximum number of events generated by an IP within any 5-minute window.
      *
-     * @param array<int, WafuEvent> $events Events for a single IP.
+     * @param array<int, WafuEvent> $events Events for a single IP or CIDR target.
      *
      * @return int
      */
@@ -642,7 +738,7 @@ class WafuThreatIntelService
             }
         }
 
-        if (count($timestamps) < 10) {
+        if (empty($timestamps)) {
             return 0;
         }
 
@@ -662,6 +758,255 @@ class WafuThreatIntelService
         }
 
         return $maxInWindow;
+    }
+
+    /**
+     * Extract a blockable product token from a User-Agent string (including unknown scrapers).
+     *
+     * @param string                                                                     $ua             Raw User-Agent header value.
+     * @param array{type: string, label_key: string, badge: string, marker: string|null} $classification Classification metadata.
+     *
+     * @return string|null
+     */
+    protected static function extractUaBlockToken(string $ua, array $classification): ?string
+    {
+        $type = $classification['type'] ?? 'unknown';
+        if (in_array($type, ['browser', 'empty'], true)) {
+            return null;
+        }
+
+        $marker = $classification['marker'] ?? null;
+        if (is_string($marker) && $marker !== '' && $type !== 'bot') {
+            return $marker;
+        }
+
+        $trimmed = trim($ua);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (preg_match('/^([A-Za-z0-9._-]{3,60})(?:\/|\s|\(|$)/', $trimmed, $matches) === 1) {
+            $token = $matches[1];
+            if (strtolower($token) !== 'mozilla') {
+                return $token;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Build network metadata and overlapping block rule references for a dossier target.
+     *
+     * @param WafuBlock   $block  Block record.
+     * @param string      $target IP or CIDR string.
+     * @param bool        $isCidr Whether target is CIDR notation.
+     * @param string|null $subnet Containing subnet CIDR.
+     *
+     * @return array{ip_version: string, scope: string, cidr_hosts: string|null, overlapping_blocks: array<int, array{id: int, ip: string, is_blocked: bool}>}
+     */
+    protected static function buildNetworkInfo(WafuBlock $block, string $target, bool $isCidr, ?string $subnet): array
+    {
+        $addr = $isCidr ? explode('/', $target, 2)[0] : $target;
+        $ipVersion = 'Unknown';
+        if (filter_var($addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            $ipVersion = 'IPv4';
+        } elseif (filter_var($addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            $ipVersion = 'IPv6';
+        }
+
+        $scope = ($isCidr ? static::isPublicCidr($target) : static::isPublicIp($target)) ? 'public' : 'private';
+
+        $cidrHosts = null;
+        if ($isCidr) {
+            [, $bitsRaw] = explode('/', $target, 2);
+            $bits = (int) trim($bitsRaw);
+            if ($ipVersion === 'IPv4' && $bits >= 0 && $bits <= 32) {
+                $cidrHosts = number_format((float) pow(2, 32 - $bits));
+            } elseif ($ipVersion === 'IPv6' && $bits >= 0 && $bits <= 128) {
+                $cidrHosts = '/' . $bits;
+            }
+        }
+
+        $overlapping = [];
+        if (static::blocksTableExists()) {
+            if (!$isCidr) {
+                $cidrs = WafuBlock::query()
+                    ->select(['id', 'ip', 'is_blocked'])
+                    ->where('id', '!=', $block->id)
+                    ->where('ip', 'like', '%/%')
+                    ->limit(200)
+                    ->get();
+
+                foreach ($cidrs as $row) {
+                    if (WafuBlock::ipMatchesCidr($target, (string) $row->ip)) {
+                        $overlapping[] = [
+                            'id'         => (int) $row->id,
+                            'ip'         => (string) $row->ip,
+                            'is_blocked' => (bool) $row->is_blocked,
+                        ];
+                    }
+                    if (count($overlapping) >= 10) {
+                        break;
+                    }
+                }
+            } else {
+                $query = WafuBlock::query()
+                    ->select(['id', 'ip', 'is_blocked'])
+                    ->where('id', '!=', $block->id)
+                    ->where('ip', 'not like', '%/%');
+
+                $prefix = static::sqlPrefixForCidr($target);
+                if ($prefix !== null) {
+                    $query->where('ip', 'like', $prefix . '%');
+                }
+
+                foreach ($query->limit(100)->get() as $row) {
+                    if (WafuBlock::ipMatchesCidr((string) $row->ip, $target)) {
+                        $overlapping[] = [
+                            'id'         => (int) $row->id,
+                            'ip'         => (string) $row->ip,
+                            'is_blocked' => (bool) $row->is_blocked,
+                        ];
+                    }
+                    if (count($overlapping) >= 10) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        return [
+            'ip_version'         => $ipVersion,
+            'scope'              => $scope,
+            'cidr_hosts'         => $cidrHosts,
+            'overlapping_blocks' => $overlapping,
+        ];
+    }
+
+    /**
+     * Determine the attacker archetype and semantic badge for the dossier verdict strip.
+     *
+     * @param Collection<int, WafuEvent>       $events       Sampled events.
+     * @param array<string, int>               $modulesMap   Module hit counts (sorted desc).
+     * @param array<int, array<string, mixed>> $userAgents   Classified User-Agents.
+     * @param bool                             $hasPreExploit Whether recon preceded exploit attempts.
+     * @param int                              $peakBurst5m  Peak events in any 5-minute window.
+     *
+     * @return array{key: string, badge: string}
+     */
+    protected static function buildVerdict(
+        Collection $events,
+        array $modulesMap,
+        array $userAgents,
+        bool $hasPreExploit,
+        int $peakBurst5m
+    ): array {
+        if ($events->isEmpty()) {
+            return ['key' => 'preventive', 'badge' => 'neutral'];
+        }
+
+        if ($hasPreExploit) {
+            return ['key' => 'recon_exploit', 'badge' => 'danger'];
+        }
+
+        foreach (['rce', 'sql_injection', 'lfi', 'path_traversal', 'xss'] as $criticalMod) {
+            if (isset($modulesMap[$criticalMod])) {
+                return ['key' => 'exploit_attempt', 'badge' => 'danger'];
+            }
+        }
+
+        foreach ($userAgents as $ua) {
+            if (($ua['classification']['type'] ?? '') === 'scanner') {
+                return ['key' => 'scanner', 'badge' => 'warning'];
+            }
+        }
+
+        $primaryMod = array_key_first($modulesMap) ?? '';
+        if (in_array($primaryMod, ['not_found_abuse', 'uri_rules'], true)) {
+            return ['key' => 'scanner_404', 'badge' => 'warning'];
+        }
+
+        if ($primaryMod === 'rate_limit' || $peakBurst5m >= 10) {
+            return ['key' => 'flood', 'badge' => 'warning'];
+        }
+
+        return ['key' => 'suspicious', 'badge' => 'info'];
+    }
+
+    /**
+     * Load sanitized payload evidence for up to 5 trigger events (preferring non-blocklist hits).
+     *
+     * @param Collection<int, WafuEvent> $events Sampled target events.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected static function loadEvidenceSamples(Collection $events): array
+    {
+        if ($events->isEmpty() || !static::eventsTableExists()) {
+            return [];
+        }
+
+        $triggerIds = $events
+            ->where('module', '!=', 'ip_blocklist')
+            ->take(5)
+            ->pluck('id')
+            ->all();
+
+        if (empty($triggerIds)) {
+            $triggerIds = $events->take(3)->pluck('id')->all();
+        }
+
+        if (empty($triggerIds)) {
+            return [];
+        }
+
+        $rows = WafuEvent::query()
+            ->select(['id', 'ip', 'method', 'uri', 'module', 'reason', 'status_code', 'user_agent', 'payload', 'created_at'])
+            ->whereIn('id', $triggerIds)
+            ->orderByDesc('id')
+            ->get();
+
+        $samples = [];
+        foreach ($rows as $row) {
+            $payload = is_array($row->payload) ? $row->payload : [];
+            $matchedRule = null;
+            if (is_array($payload['match'] ?? null)) {
+                $match = $payload['match'];
+                $parts = array_filter([
+                    is_string($match['pattern'] ?? null) ? $match['pattern'] : null,
+                    is_string($match['field'] ?? null) ? $match['field'] : null,
+                    is_string($match['target'] ?? null) ? $match['target'] : null,
+                    is_string($match['rule'] ?? null) ? $match['rule'] : null,
+                ]);
+                if (!empty($parts)) {
+                    $matchedRule = implode(' · ', $parts);
+                }
+            }
+
+            $json = !empty($payload)
+                ? (string) json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)
+                : '';
+
+            if (mb_strlen($json) > 6000) {
+                $json = mb_substr($json, 0, 6000) . "\n... (truncated)";
+            }
+
+            $samples[] = [
+                'id'           => (int) $row->id,
+                'time'         => $row->created_at ? $row->created_at->format('Y-m-d H:i:s') : '',
+                'ip'           => (string) $row->ip,
+                'method'       => (string) $row->method,
+                'uri'          => (string) $row->uri,
+                'module'       => (string) $row->module,
+                'reason'       => (string) ($row->reason ?? ''),
+                'status_code'  => (int) ($row->status_code ?? 0),
+                'matched_rule' => $matchedRule,
+                'payload_json' => $json,
+            ];
+        }
+
+        return $samples;
     }
 
     /**
